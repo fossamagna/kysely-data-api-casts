@@ -5,9 +5,7 @@
   "type": "module",
   "scripts": {
     "ready": "vp check && vp run -r test && vp run -r build",
-    "changeset": "changeset",
-    "version-packages": "changeset version",
-    "release": "vp run -r build && vp exec changeset publish"
+    "changeset": "changeset"
   },
   "devDependencies": {
     "@changesets/changelog-github": "catalog:",

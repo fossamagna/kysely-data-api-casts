@@ -20,11 +20,14 @@ jobs:
         with:
           node-version: 24
           cache: true
+      - run: vp run -r build
+      # `vp run` does not pass GITHUB_TOKEN or the OIDC variables through to scripts,
+      # so Changesets runs under `vp exec` (which also resolves the pinned pnpm).
       # Opens or updates the "Version Packages" PR while changesets exist;
       # once it is merged, publishes to npm through trusted publishing (OIDC).
       - uses: changesets/action@v2
         with:
-          version-script: vp run version-packages
-          publish-script: vp run release
+          version-script: vp exec changeset version
+          publish-script: vp exec changeset publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
