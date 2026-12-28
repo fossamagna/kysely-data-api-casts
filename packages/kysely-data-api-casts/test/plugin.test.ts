@@ -781,6 +781,25 @@ describe("FROM と JOIN の並びで見えるもの", () => {
     expect(text).not.toContain("cast(");
   });
 
+  it("FROM と JOIN の生の SQL の中には、キャストを付けない", () => {
+    // 生の SQL の派生テーブルからは、左に並ぶ p（person、uuid）は見えない。中は読まずに触れない。
+    const eb = expressionBuilder<OrderDB, "person">();
+    const raw = () => sql`(select 1 as x where ${eb("p.id" as never, "=", 1 as never)})`;
+    const { sql: fromText } = o
+      .selectFrom(["person as p", raw().as("d")])
+      .select("p.id")
+      .compile();
+    expect(fromText).toContain('where "p"."id" = $1)');
+    expect(fromText).not.toContain("cast(");
+    const { sql: joinText } = o
+      .selectFrom("person as p")
+      .innerJoin(raw().as("d"), (join) => join.onTrue())
+      .select("p.id")
+      .compile();
+    expect(joinText).toContain('where "p"."id" = $1)');
+    expect(joinText).not.toContain("cast(");
+  });
+
   it("JOIN の関数の引数からも、左に並ぶものが見える", () => {
     const { sql: text } = o
       .selectFrom("person as p")

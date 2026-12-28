@@ -23,6 +23,7 @@ import {
   OperationNodeTransformer,
   OperatorNode,
   PrimitiveValueListNode,
+  RawNode,
   type QueryId,
   ReferenceNode,
   SelectQueryNode,
@@ -143,6 +144,11 @@ function isDerivedTable(node: OperationNode): boolean {
   return SelectQueryNode.is(node) || (AliasNode.is(node) && SelectQueryNode.is(node.node));
 }
 
+/** 生の SQL か。中で何が見えるかは読めないので、FROM や JOIN に並ぶものは何も見えないところで変換する。 */
+function isRawSql(node: OperationNode): boolean {
+  return RawNode.is(node) || (AliasNode.is(node) && RawNode.is(node.node));
+}
+
 export class CastTransformer extends OperationNodeTransformer {
   readonly #types: ColumnTypes;
   readonly #schema: string;
@@ -219,14 +225,7 @@ export class CastTransformer extends OperationNodeTransformer {
 
   /** MERGE は扱わない。中の列が外側のテーブルに決まらないよう、何も見えないスコープで囲む。 */
   protected override transformMergeQuery(node: MergeQueryNode, queryId?: QueryId): MergeQueryNode {
-    const scope = new Scope();
-    scope.add(undefined, { kind: "opaque" });
-    this.#frames.push({ scope, cteScope: scope });
-    try {
-      return super.transformMergeQuery(node, queryId);
-    } finally {
-      this.#frames.pop();
-    }
+    return this.#opaque(() => super.transformMergeQuery(node, queryId));
   }
 
   /**
@@ -355,6 +354,13 @@ export class CastTransformer extends OperationNodeTransformer {
     }
   }
 
+  /** 何も見えないスコープで変換する。中の列はどのテーブルにも決まらず、キャストは付かない。 */
+  #opaque<R>(run: () => R): R {
+    const scope = new Scope();
+    scope.add(undefined, { kind: "opaque" });
+    return this.#within(scope, scope, undefined, run);
+  }
+
   /** スコープを `scope` に替えて変換する。 */
   #within<R>(scope: Scope, cteScope: Scope, target: Source | undefined, run: () => R): R {
     this.#frames.push({ scope, cteScope, target });
@@ -383,7 +389,8 @@ export class CastTransformer extends OperationNodeTransformer {
 
   /**
    * FROM などに並ぶものを、左から順に変換してスコープに足す。派生テーブルからは同じクエリの
-   * FROM が見えないので外で変換する。関数呼び出しなどは暗に LATERAL で、左に並ぶものが見える。
+   * FROM が見えないので外で変換する。生の SQL は中が読めないので何も見えないところで変換する。
+   * 関数呼び出しなどは暗に LATERAL で、左に並ぶものが見える。
    */
   #transformListed(
     items: ReadonlyArray<OperationNode>,
@@ -393,9 +400,11 @@ export class CastTransformer extends OperationNodeTransformer {
     return items.map((item) => {
       const transformed = isDerivedTable(item)
         ? query.outside(() => this.transformNode(item, queryId))
-        : this.#within(query.listed, query.frame.cteScope, undefined, () =>
-            this.transformNode(item, queryId),
-          );
+        : isRawSql(item)
+          ? this.#opaque(() => this.transformNode(item, queryId))
+          : this.#within(query.listed, query.frame.cteScope, undefined, () =>
+              this.transformNode(item, queryId),
+            );
       const entry = this.#entryOf(query.frame.scope, item, false);
       query.frame.scope.add(entry.alias, entry.source);
       query.listed.add(entry.alias, entry.source);
@@ -407,8 +416,8 @@ export class CastTransformer extends OperationNodeTransformer {
   /**
    * JOIN を左から順に変換する。`FROM a, b JOIN c ON ...` は `a, (b JOIN c)` と読まれ、ON からは
    * 左端の `b` とここまでに JOIN したものだけが見える（後で JOIN するものも、`a` も見えない）。
-   * LATERAL でない派生テーブルは外で、LATERAL のものと関数呼び出しは左に並ぶものが見える
-   * ところで変換する。
+   * LATERAL でない派生テーブルは外で、生の SQL は何も見えないところで、LATERAL のものと
+   * 関数呼び出しは左に並ぶものが見えるところで変換する。
    */
   #transformJoins(
     joins: ReadonlyArray<JoinNode> | undefined,
@@ -424,9 +433,11 @@ export class CastTransformer extends OperationNodeTransformer {
       const table =
         isDerivedTable(join.table) && !LATERAL_JOIN_TYPES.has(join.joinType)
           ? query.outside(() => this.transformNode(join.table, queryId))
-          : this.#within(query.listed, cteScope, undefined, () =>
-              this.transformNode(join.table, queryId),
-            );
+          : isRawSql(join.table)
+            ? this.#opaque(() => this.transformNode(join.table, queryId))
+            : this.#within(query.listed, cteScope, undefined, () =>
+                this.transformNode(join.table, queryId),
+              );
       const entry = this.#entryOf(query.frame.scope, join.table, false);
       for (const scope of [query.frame.scope, query.listed, tree]) {
         scope.add(entry.alias, entry.source);
