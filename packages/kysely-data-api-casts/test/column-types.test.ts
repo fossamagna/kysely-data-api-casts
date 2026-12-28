@@ -60,6 +60,17 @@ describe("castTargetFor", () => {
     ).toBe('"my schema"."we""ird"');
   });
 
+  it("does not treat inherited properties as mapped types", () => {
+    expect(
+      castTargetFor({
+        udtName: "constructor",
+        dataType: "USER-DEFINED",
+        isEnum: false,
+        udtSchema: "public",
+      }),
+    ).toBeNull();
+  });
+
   it("returns null for arrays, even of a castable element type", () => {
     expect(
       castTargetFor({

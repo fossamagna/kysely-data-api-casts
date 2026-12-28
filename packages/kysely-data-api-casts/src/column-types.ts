@@ -32,5 +32,6 @@ export function castTargetFor(column: {
   if (column.isEnum) {
     return `${quoteIdentifierPart(column.udtSchema)}.${quoteIdentifierPart(column.udtName)}`;
   }
-  return CAST_UDT[column.udtName] ?? null;
+  // toString や constructor などの継承したプロパティを型とみなさない
+  return Object.hasOwn(CAST_UDT, column.udtName) ? CAST_UDT[column.udtName]! : null;
 }
