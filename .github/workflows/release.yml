@@ -2,14 +2,17 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 permissions:
+  contents: write
+  pull-requests: write
   id-token: write
-  contents: read
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,5 +20,11 @@ jobs:
         with:
           node-version: 24
           cache: true
-      - run: vp run -r build
-      - run: vp pm publish --filter kysely-data-api-casts --provenance --access public
+      # Opens or updates the "Version Packages" PR while changesets exist;
+      # once it is merged, publishes to npm through trusted publishing (OIDC).
+      - uses: changesets/action@v2
+        with:
+          version-script: vp run version-packages
+          publish-script: vp run release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
