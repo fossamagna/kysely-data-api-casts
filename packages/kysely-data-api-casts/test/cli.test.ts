@@ -48,7 +48,16 @@ describe("cli main", () => {
   it("--check fails when the file is missing", async () => {
     const t = setup();
     expect(await main([...base, "--out", t.out, "--check"], t.deps)).toBe(1);
+    expect(t.e.join("")).toContain("does not exist");
     expect(existsSync(t.out)).toBe(false);
+  });
+
+  it("--check reports other read errors instead of calling the file out of date", async () => {
+    const t = setup();
+    // 出力先がディレクトリだと、読むと EISDIR になる。
+    expect(await main([...base, "--out", t.dir, "--check"], t.deps)).toBe(1);
+    expect(t.e.join("")).toContain("EISDIR");
+    expect(t.e.join("")).not.toContain("out of date");
   });
 
   it("returns 2 with usage when --cluster-arn is missing", async () => {

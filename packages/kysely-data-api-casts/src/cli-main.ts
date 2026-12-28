@@ -88,7 +88,15 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     );
 
     if (values.check) {
-      const current = await readFile(out, "utf8").catch(() => undefined);
+      let current: string;
+      try {
+        current = await readFile(out, "utf8");
+      } catch (error) {
+        // ファイルがないときだけ「古い」とみなす。読めないほかの理由は、そのまま伝える。
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        stderr(`${out} does not exist. Run generate to create it.\n`);
+        return 1;
+      }
       if (current !== text) {
         stderr(`${out} is out of date. Run generate to update it.\n`);
         return 1;
