@@ -40,6 +40,8 @@ interface Pet {
 interface DB {
   person: Person;
   "public.person": Person;
+  "other_schema.person": Person;
+  "app.person": Person;
   pet: Pet;
   Orders: { userId: string };
   orders: { userId: string };
@@ -374,6 +376,50 @@ describe("列の特定", () => {
       .where("public.person.id", "=", ID)
       .compile();
     expect(text).toContain('"public"."person"."id" = cast($1 as uuid)');
+  });
+
+  it("表と違うスキーマで修飾したテーブルには触れない", () => {
+    const { sql: text } = k
+      .selectFrom("other_schema.person")
+      .select("other_schema.person.id")
+      .where("other_schema.person.id", "=", ID)
+      .compile();
+    expect(text).toContain('"other_schema"."person"."id" = $1');
+    expect(text).not.toContain("cast(");
+  });
+
+  it("表と違うスキーマのテーブルは、修飾しない列の候補にもならない", () => {
+    // person.id（uuid）と pet.id（null）で割れるはずのところ、other_schema.person は
+    // 表の person とは別物なので候補にならず、例外も投げない。
+    const { sql: text } = k
+      .selectFrom("other_schema.person")
+      .innerJoin("pet", "pet.owner_id", "other_schema.person.id")
+      .select("pet.name")
+      .where("id", "=", 1 as never)
+      .compile();
+    expect(text).toContain('where "id" = $1');
+    expect(text).not.toContain("= cast(");
+  });
+
+  it("schema を指定すると、そのスキーマで修飾したテーブルだけを表で引く", () => {
+    const app = new Kysely<DB>({
+      dialect: dialect(),
+      plugins: [createCastPlugin(types, { schema: "app" })],
+    });
+    const own = app
+      .selectFrom("app.person")
+      .select("app.person.id")
+      .where("app.person.id", "=", ID)
+      .compile();
+    expect(own.sql).toContain('"app"."person"."id" = cast($1 as uuid)');
+    const other = app
+      .selectFrom("public.person")
+      .select("public.person.id")
+      .where("public.person.id", "=", ID)
+      .compile();
+    expect(other.sql).not.toContain("cast(");
+    const unqualified = app.selectFrom("person").select("id").where("id", "=", ID).compile();
+    expect(unqualified.sql).toContain('"id" = cast($1 as uuid)');
   });
 
   it("空の IN と、要素が 1 つの IN", () => {

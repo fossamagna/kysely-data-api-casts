@@ -102,11 +102,14 @@ type Frame = {
 
 export class CastTransformer extends OperationNodeTransformer {
   readonly #types: ColumnTypes;
+  readonly #schema: string;
   readonly #frames: Frame[] = [];
 
-  constructor(types: ColumnTypes) {
+  /** @param schema 表を作ったスキーマ。これと違うスキーマで修飾したテーブルには触れない。 */
+  constructor(types: ColumnTypes, schema: string) {
     super();
     this.#types = types;
+    this.#schema = schema;
   }
 
   protected override transformSelectQuery(
@@ -327,11 +330,21 @@ export class CastTransformer extends OperationNodeTransformer {
     return source;
   }
 
-  /** スキーマで修飾していない名前が CTE を指していれば opaque。スキーマは外して表を引く。 */
+  /**
+   * スキーマで修飾していない名前が CTE を指していれば opaque。表のスキーマと違うスキーマで
+   * 修飾していても、表の同じ名前のテーブルとは別物なので opaque。同じスキーマなら外して表を引く。
+   */
   #tableSource(scope: Scope, node: TableNode): Source {
     const name = node.table.identifier.name;
+    if (!this.#isOwnSchema(node)) return { kind: "opaque" };
     if (!node.table.schema && scope.isCte(name)) return { kind: "opaque" };
     return { kind: "table", name };
+  }
+
+  /** スキーマで修飾していないか、表のスキーマで修飾しているか。 */
+  #isOwnSchema(node: TableNode): boolean {
+    const schema = node.table.schema;
+    return !schema || schema.name === this.#schema;
   }
 
   /** 比較の左辺の列のキャスト先。列でないもの、決まらないものは undefined。 */
@@ -360,6 +373,7 @@ export class CastTransformer extends OperationNodeTransformer {
   }
 
   #castForQualified(table: TableNode, column: string): string | null | undefined {
+    if (!this.#isOwnSchema(table)) return undefined;
     const source = this.#frames.at(-1)?.scope.resolveQualified(table.table.identifier.name);
     if (source?.kind !== "table") return undefined;
     return lookupColumn(this.#types, source.name, column);
