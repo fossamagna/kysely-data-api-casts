@@ -91,7 +91,7 @@ patchedDependencies:
   kysely-data-api@2.0.0: patches/kysely-data-api@2.0.0.patch
 ```
 
-Create the patch with `pnpm patch kysely-data-api@2.0.0`: in `dist/esm/postgres-introspector.js` change `from "kysely"` to `from "kysely/migration"` on the line importing `DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE` (check `dist/cjs` too if you load CommonJS), then `pnpm patch-commit <dir>`. A working example is in this repository's [`e2e/patches`](../../e2e/patches) and [`pnpm-workspace.yaml`](../../pnpm-workspace.yaml).
+Create the patch with `pnpm patch kysely-data-api@2.0.0`: in `dist/esm/postgres-introspector.js` change `from "kysely"` to `from "kysely/migration"` on the line importing `DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE` (check `dist/cjs` too if you load CommonJS), then `pnpm patch-commit <dir>`. A working example is in this repository's [`e2e/patches`](https://github.com/fossamagna/kysely-data-api-casts/blob/main/e2e/patches) and [`pnpm-workspace.yaml`](https://github.com/fossamagna/kysely-data-api-casts/blob/main/pnpm-workspace.yaml).
 
 ### Options
 
@@ -125,6 +125,26 @@ npx kysely-data-api-casts generate \
 Exit codes: `0` success (or up to date), `1` failure (AWS error, or `--check` found a difference), `2` usage error. If the cluster is paused and returns `DatabaseResumingException`, the CLI waits and retries (up to 6 attempts, 5 seconds apart).
 
 The output is one TypeScript file with `export const COLUMN_TYPES`, sorted by table and column. Do not edit it by hand.
+
+**Exclude the generated file from formatters.** `--check` compares the file byte for byte with what `generate` would write, so a formatter that rewrites it (oxfmt, for example, unquotes keys by default) makes `--check` fail. For Vite+ (`vite.config.ts`):
+
+```ts
+export default defineConfig({
+  fmt: { ignorePatterns: ["src/column-types.ts"] },
+});
+```
+
+For oxfmt on its own (`.oxfmtrc.json`):
+
+```json
+{ "ignorePatterns": ["src/column-types.ts"] }
+```
+
+For Prettier (`.prettierignore`):
+
+```
+src/column-types.ts
+```
 
 ### Keeping the table current in CI
 
@@ -177,7 +197,7 @@ Nothing is added to values written directly into the SQL (`IS NULL`), function c
 
 ### Cast types
 
-`uuid`, `timestamptz`, `timestamp`, `date`, `time`, `json`, `jsonb` and `numeric` are cast to themselves, and enums are cast to their schema-qualified name (`"public".mood` style, quoted only when needed). The list comes from running the e2e suite against a real Aurora PostgreSQL through both dialects. `text`, `int4` and `bool` need no cast. **Arrays are never cast.** Types not listed (`int8`, `float`, `interval`, `bytea`, ...) were not tested and are not cast.
+`uuid`, `timestamptz`, `timestamp`, `date`, `time`, `json`, `jsonb` and `numeric` are cast to themselves, and enums are cast to their schema-qualified name (`public.mood`; a part is quoted only when needed, as in `"Mixed".mood`). The list comes from running the e2e suite against a real Aurora PostgreSQL through both dialects. `text`, `int4` and `bool` need no cast. **Arrays are never cast.** Types not listed (`int8`, `float`, `interval`, `bytea`, ...) were not tested and are not cast.
 
 `numeric` is included because a numeric parameter passed as a string fails (`numeric = text`), and `pg` returns numerics as strings.
 
@@ -192,6 +212,8 @@ Write an explicit `cast` (or `sql` with `::type`) for these:
 - JSON and array operators (`@>`, `<@`, `?`, ...)
 - arguments of `coalesce`, `CASE` and other functions
 - `MERGE`
+- `INSERT ... SELECT` (selected values are not matched to the insert columns)
+- columns that come from a function call in `FROM` (`from generate_series(...) as g`), like CTE and derived-table columns
 - raw `sql` templates
 
 ### jsonb and json
