@@ -1,2 +1,3 @@
-console.error("not implemented");
-process.exitCode = 1;
+import { main } from "./cli-main.js";
+
+process.exitCode = await main(process.argv.slice(2));

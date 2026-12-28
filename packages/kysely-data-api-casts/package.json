@@ -27,7 +27,8 @@
     "prepublishOnly": "vp run build"
   },
   "dependencies": {
-    "@aws-sdk/client-rds-data": "^3"
+    "@aws-sdk/client-rds-data": "^3",
+    "@aws-sdk/credential-providers": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
