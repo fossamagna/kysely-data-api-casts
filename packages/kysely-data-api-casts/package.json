@@ -1,0 +1,44 @@
+{
+  "name": "kysely-data-api-casts",
+  "version": "0.0.0",
+  "description": "A Kysely plugin that adds casts for Aurora Data API, plus a CLI to generate the column type table.",
+  "license": "MIT",
+  "bin": {
+    "kysely-data-api-casts": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "dev": "vp pack --watch",
+    "test": "vp test",
+    "check": "vp check",
+    "prepublishOnly": "vp run build"
+  },
+  "dependencies": {
+    "@aws-sdk/client-rds-data": "^3"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "kysely": "^0.29.0",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "kysely": ">=0.29.0 <0.30.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
