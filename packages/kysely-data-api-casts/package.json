@@ -1,6 +1,6 @@
 {
   "name": "kysely-data-api-casts",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A Kysely plugin that adds casts for Aurora Data API, plus a CLI to generate the column type table.",
   "homepage": "https://github.com/fossamagna/kysely-data-api-casts/tree/main/packages/kysely-data-api-casts#readme",
   "bugs": {
