@@ -1,4 +1,17 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"]
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "description": "Keep the CI test matrix on the Node versions we support (22 is the engines floor)",
+      "matchDepNames": ["node"],
+      "matchFileNames": [".github/workflows/ci.yml"],
+      "enabled": false
+    },
+    {
+      "description": "kysely-data-api is patched for e2e (pnpm patch); approve updates from the Dependency Dashboard",
+      "matchPackageNames": ["kysely-data-api"],
+      "dependencyDashboardApproval": true
+    }
+  ]
 }
