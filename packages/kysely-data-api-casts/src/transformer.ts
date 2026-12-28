@@ -15,6 +15,8 @@ import {
   type DeleteQueryNode,
   IdentifierNode,
   type InsertQueryNode,
+  type JoinNode,
+  type JoinType,
   type MergeQueryNode,
   type OperationNode,
   OperationNodeTransformer,
@@ -95,10 +97,29 @@ function hasParameter(node: OperationNode): boolean {
 }
 
 type Frame = {
+  /** このクエリの FROM などが見えるスコープ。WHERE、SET、ON などはここで決める。 */
   scope: Scope;
+  /**
+   * このクエリの CTE の名前だけを持ち、FROM などは持たないスコープ（`scope` の親）。
+   * LATERAL でない FROM の中のサブクエリ、UNION などの 2 つ目以降の枝、INSERT の
+   * VALUES や SELECT は、同じクエリの FROM が見えないので、ここを親にする。
+   */
+  cteScope: Scope;
   /** UPDATE と INSERT の対象。SET と INSERT の列は、これで決まる。 */
   target?: Source;
 };
+
+/** 同じ FROM に並ぶ、左のものが見える JOIN。 */
+const LATERAL_JOIN_TYPES: ReadonlySet<JoinType> = new Set<JoinType>([
+  "LateralInnerJoin",
+  "LateralLeftJoin",
+  "LateralCrossJoin",
+  "CrossApply",
+  "OuterApply",
+]);
+
+/** 同じクエリの FROM が見えないところを変換する関数。 */
+type Outside = <R>(transform: () => R) => R;
 
 export class CastTransformer extends OperationNodeTransformer {
   readonly #types: ColumnTypes;
@@ -124,7 +145,16 @@ export class CastTransformer extends OperationNodeTransformer {
         for (const join of node.joins ?? []) this.#addSource(scope, join.table);
         return undefined;
       },
-      (n) => super.transformSelectQuery(n, queryId),
+      (n, outside) => {
+        const from = outside(() => this.transformNode(n.from, queryId));
+        const joins = this.#transformJoins(n.joins, queryId, outside);
+        const setOperations = outside(() => this.transformNodeList(n.setOperations, queryId));
+        const rest = super.transformSelectQuery(
+          { ...n, from: undefined, joins: undefined, setOperations: undefined },
+          queryId,
+        );
+        return { ...rest, from, joins, setOperations };
+      },
     );
   }
 
@@ -141,7 +171,15 @@ export class CastTransformer extends OperationNodeTransformer {
         for (const join of node.joins ?? []) this.#addSource(scope, join.table);
         return target;
       },
-      (n) => super.transformUpdateQuery(n, queryId),
+      (n, outside) => {
+        const from = outside(() => this.transformNode(n.from, queryId));
+        const joins = this.#transformJoins(n.joins, queryId, outside);
+        const rest = super.transformUpdateQuery(
+          { ...n, from: undefined, joins: undefined },
+          queryId,
+        );
+        return { ...rest, from, joins };
+      },
     );
   }
 
@@ -158,7 +196,15 @@ export class CastTransformer extends OperationNodeTransformer {
         for (const join of node.joins ?? []) this.#addSource(scope, join.table);
         return undefined;
       },
-      (n) => super.transformDeleteQuery(n, queryId),
+      (n, outside) => {
+        const using = outside(() => this.transformNode(n.using, queryId));
+        const joins = this.#transformJoins(n.joins, queryId, outside);
+        const rest = super.transformDeleteQuery(
+          { ...n, using: undefined, joins: undefined },
+          queryId,
+        );
+        return { ...rest, using, joins };
+      },
     );
   }
 
@@ -171,7 +217,12 @@ export class CastTransformer extends OperationNodeTransformer {
       node,
       queryId,
       (scope) => (node.into ? this.#addSource(scope, node.into) : undefined),
-      (n) => this.#castInsertValues(super.transformInsertQuery(n, queryId)),
+      (n, outside) => {
+        // VALUES や INSERT ... SELECT の中からは、挿入先のテーブルの列は見えない。
+        const values = outside(() => this.transformNode(n.values, queryId));
+        const rest = super.transformInsertQuery({ ...n, values: undefined }, queryId);
+        return this.#castInsertValues({ ...rest, values });
+      },
     );
   }
 
@@ -179,7 +230,7 @@ export class CastTransformer extends OperationNodeTransformer {
   protected override transformMergeQuery(node: MergeQueryNode, queryId?: QueryId): MergeQueryNode {
     const scope = new Scope();
     scope.add(undefined, { kind: "opaque" });
-    this.#frames.push({ scope });
+    this.#frames.push({ scope, cteScope: scope });
     try {
       return super.transformMergeQuery(node, queryId);
     } finally {
@@ -192,7 +243,7 @@ export class CastTransformer extends OperationNodeTransformer {
    * 再帰でない CTE の中からは、自分の名前は見えない（同じ名前のテーブルを指す）。
    */
   protected override transformWith(node: WithNode, queryId?: QueryId): WithNode {
-    const scope = this.#frames.at(-1)?.scope;
+    const scope = this.#frames.at(-1)?.cteScope;
     if (!scope) return super.transformWith(node, queryId);
     const expressions = node.expressions.map((expression) => {
       const name = expression.name.table.table.identifier.name;
@@ -296,18 +347,49 @@ export class CastTransformer extends OperationNodeTransformer {
     node: T,
     queryId: QueryId | undefined,
     collect: (scope: Scope) => Source | undefined,
-    transform: (node: T) => T,
+    transform: (node: T, outside: Outside) => T,
   ): T {
-    const frame: Frame = { scope: new Scope(this.#frames.at(-1)?.scope) };
+    const cteScope = new Scope(this.#frames.at(-1)?.scope);
+    const frame: Frame = { scope: new Scope(cteScope), cteScope };
+    const outside: Outside = (run) => {
+      this.#frames.push({ scope: cteScope, cteScope });
+      try {
+        return run();
+      } finally {
+        this.#frames.pop();
+      }
+    };
     this.#frames.push(frame);
     try {
-      const withNode = node.with ? this.transformNode(node.with, queryId) : undefined;
+      const withNode = node.with
+        ? outside(() => this.transformNode(node.with, queryId))
+        : undefined;
       frame.target = collect(frame.scope);
-      const transformed = transform({ ...node, with: undefined });
+      const transformed = transform({ ...node, with: undefined }, outside);
       return withNode ? { ...transformed, with: withNode } : transformed;
     } finally {
       this.#frames.pop();
     }
+  }
+
+  /**
+   * JOIN を変換する。LATERAL でない JOIN の表（派生テーブルなど）からは同じクエリの FROM が
+   * 見えないので外で変換し、ON はこのクエリのスコープで変換する。
+   */
+  #transformJoins(
+    joins: ReadonlyArray<JoinNode> | undefined,
+    queryId: QueryId | undefined,
+    outside: Outside,
+  ): ReadonlyArray<JoinNode> | undefined {
+    return joins?.map((join) => {
+      if (LATERAL_JOIN_TYPES.has(join.joinType)) return this.transformNode(join, queryId);
+      return {
+        kind: "JoinNode",
+        joinType: join.joinType,
+        table: outside(() => this.transformNode(join.table, queryId)),
+        on: this.transformNode(join.on, queryId),
+      };
+    });
   }
 
   /** FROM などに並ぶものをスコープに足し、その正体を返す。 */

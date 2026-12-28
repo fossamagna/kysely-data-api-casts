@@ -20,6 +20,8 @@ const types: ColumnTypes = {
   person: { id: "uuid", name: null, born_on: "date", profile: "jsonb", mood: "public.mood" },
   pet: { id: null, owner_id: "uuid", name: null, adopted_at: "timestamptz" },
   Orders: { userId: "uuid" },
+  toy: { code: "date" },
+  box: { code: "timestamptz" },
 };
 
 interface Person {
@@ -46,6 +48,8 @@ interface DB {
   Orders: { userId: string };
   orders: { userId: string };
   unknown_table: { id: string };
+  toy: { code: string };
+  box: { code: string };
 }
 
 function dialect() {
@@ -286,6 +290,115 @@ describe("列の特定", () => {
       )
       .compile();
     expect(text).toContain('"person"."born_on" = cast($1 as date)');
+  });
+
+  it("LATERAL でない派生テーブルからは、同じ FROM に並ぶテーブルは見えない", () => {
+    // code は box（timestamptz）ではなく、外側の toy（date）のもの。
+    const { sql: text } = k
+      .selectFrom("toy")
+      .select("toy.code")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom([
+              "box",
+              eb
+                .selectFrom("pet")
+                .select("pet.name")
+                .where("code" as never, "=", "2026-10-15" as never)
+                .as("d"),
+            ])
+            .select("box.code"),
+        ),
+      )
+      .compile();
+    expect(text).toContain('where "code" = cast($1 as date)');
+  });
+
+  it("LATERAL でない JOIN の派生テーブルからも、左のテーブルは見えない", () => {
+    const { sql: text } = k
+      .selectFrom("toy")
+      .select("toy.code")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("box")
+            .innerJoin(
+              (db) =>
+                db
+                  .selectFrom("pet")
+                  .select("pet.name")
+                  .where("code" as never, "=", "2026-10-15" as never)
+                  .as("d"),
+              (join) => join.onTrue(),
+            )
+            .select("box.code"),
+        ),
+      )
+      .compile();
+    expect(text).toContain('where "code" = cast($1 as date)');
+  });
+
+  it("LATERAL JOIN の派生テーブルからは、左のテーブルが見える", () => {
+    const { sql: text } = k
+      .selectFrom("toy")
+      .select("toy.code")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("box")
+            .innerJoinLateral(
+              (db) =>
+                db
+                  .selectFrom("pet")
+                  .select("pet.name")
+                  .where("code" as never, "=", "2026-10-15T00:00:00Z" as never)
+                  .as("d"),
+              (join) => join.onTrue(),
+            )
+            .select("box.code"),
+        ),
+      )
+      .compile();
+    expect(text).toContain('where "code" = cast($1 as timestamptz)');
+  });
+
+  it("UNION の 2 つ目の枝からは、1 つ目の枝のテーブルは見えない", () => {
+    // 2 つ目の枝の id は、1 つ目の pet.id（null）ではなく、外側の person.id（uuid）のもの。
+    const { sql: text } = k
+      .selectFrom("person")
+      .select("person.name")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("pet")
+            .select("pet.name")
+            .where("pet.id", "=", 1)
+            .union(
+              eb
+                .selectFrom("Orders")
+                .select("userId as name")
+                .where("id" as never, "=", ID as never),
+            ),
+        ),
+      )
+      .compile();
+    expect(text).toContain('"pet"."id" = $1');
+    expect(text).toContain('where "id" = cast($2 as uuid)');
+  });
+
+  it("INSERT ... SELECT の中からは、挿入先のテーブルは見えない", () => {
+    const { sql: text } = k
+      .insertInto("pet")
+      .columns(["name"])
+      .expression((eb) =>
+        eb
+          .selectFrom("toy")
+          .select("toy.code as name")
+          .where("owner_id" as never, "=", ID as never),
+      )
+      .compile();
+    expect(text).not.toContain("cast(");
   });
 
   it("CTE の列には触れない", () => {
