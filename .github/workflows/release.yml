@@ -1,0 +1,21 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.23.3
+        with:
+          node-version: 24
+          cache: true
+      - run: vp run -r build
+      - run: vp pm publish --filter kysely-data-api-casts --provenance --access public
