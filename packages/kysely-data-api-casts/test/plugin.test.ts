@@ -6,6 +6,7 @@
 
 import {
   DummyDriver,
+  expressionBuilder,
   type Generated,
   Kysely,
   PostgresAdapter,
@@ -682,6 +683,10 @@ describe("扱わない書き方は、Plugin なしと同じ SQL になる", () =
           .compile(),
     ],
     [
+      "== 演算子（PostgreSQL にない）",
+      (db) => db.selectFrom("person").select("id").where("id", "==", ID).compile(),
+    ],
+    [
       "INSERT ... SELECT",
       (db) =>
         db
@@ -697,4 +702,128 @@ describe("扱わない書き方は、Plugin なしと同じ SQL になる", () =
       expect(build(k).sql).toBe(build(plain).sql);
     });
   }
+});
+
+describe("FROM と JOIN の並びで見えるもの", () => {
+  // status は person と pet ではキャストが要らず、toy では enum。
+  const orderTypes: ColumnTypes = {
+    person: { id: "uuid", status: null },
+    pet: { id: null, owner_id: "uuid", status: null },
+    toy: { id: null, pet_id: null, status: "public.mood" },
+    box: { code: "timestamptz" },
+    shelf: { code: "date" },
+  };
+  interface OrderDB {
+    person: { id: string; status: string };
+    pet: { id: number; owner_id: string; status: string };
+    toy: { id: number; pet_id: number; status: string };
+    box: { code: string };
+    shelf: { code: string };
+  }
+  /** `some_fn("p"."id" = $1) as "f"`。 */
+  const someFn = () => {
+    const eb = expressionBuilder<OrderDB, never>();
+    return eb.fn("some_fn", [eb("p.id" as never, "=", 1 as never)]).as("f");
+  };
+  const o = new Kysely<OrderDB>({ dialect: dialect(), plugins: [createCastPlugin(orderTypes)] });
+
+  it("ON からは、後で JOIN するテーブルは見えない", () => {
+    // PostgreSQL は 1 つ目の ON の status を pet のものに決める。toy はまだ見えない。
+    const { sql: text } = o
+      .selectFrom("person")
+      .innerJoin("pet", (join) =>
+        join.onRef("pet.owner_id", "=", "person.id").on("status", "=", "x"),
+      )
+      .innerJoin("toy", "toy.pet_id", "pet.id")
+      .select("pet.id")
+      .compile();
+    expect(text).toContain('and "status" = $1');
+    expect(text).not.toContain("cast(");
+  });
+
+  it("LATERAL の派生テーブルからは、後で JOIN するテーブルは見えない", () => {
+    const { sql: text } = o
+      .selectFrom("pet")
+      .innerJoinLateral(
+        (db) =>
+          db
+            .selectFrom("box")
+            .select("box.code")
+            .where("status" as never, "=", "x" as never)
+            .as("d"),
+        (join) => join.onTrue(),
+      )
+      .innerJoin("toy", "toy.pet_id", "pet.id")
+      .select("pet.id")
+      .compile();
+    expect(text).toContain('where "status" = $1');
+    expect(text).not.toContain("cast(");
+  });
+
+  it("FROM の後の JOIN の ON からは、FROM のそれより前のものは見えない", () => {
+    // from shelf, pet join box on code = $1 は shelf, (pet join box) と読まれ、code は box のもの。
+    const { sql: text } = o
+      .selectFrom(["shelf", "pet"])
+      .innerJoin("box", (join) => join.on("code", "=", "2026-10-15T00:00:00Z"))
+      .select("pet.id")
+      .compile();
+    expect(text).toContain('on "code" = cast($1 as timestamptz)');
+  });
+
+  it("FROM の関数の引数からは、左に並ぶものが見える", () => {
+    // 関数は暗に LATERAL。p は外側の person（uuid）ではなく、内側の pet（キャストなし）。
+    const { sql: text } = o
+      .selectFrom("person as p")
+      .select("p.id")
+      .where((eb) => eb.exists(eb.selectFrom(["pet as p", someFn()]).select("p.id" as never)))
+      .compile();
+    expect(text).toContain('some_fn("p"."id" = $1)');
+    expect(text).not.toContain("cast(");
+  });
+
+  it("JOIN の関数の引数からも、左に並ぶものが見える", () => {
+    const { sql: text } = o
+      .selectFrom("person as p")
+      .select("p.id")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("pet as p")
+            .innerJoin(someFn(), (join) => join.onTrue())
+            .select("p.id" as never),
+        ),
+      )
+      .compile();
+    expect(text).toContain('some_fn("p"."id" = $1)');
+    expect(text).not.toContain("cast(");
+  });
+});
+
+describe("同じ名前の CTE があっても、UPDATE、INSERT、DELETE の対象はテーブル", () => {
+  it("UPDATE", () => {
+    const { sql: text } = k
+      .with("person", (db) => db.selectFrom("pet").select("pet.id"))
+      .updateTable("person")
+      .set({ id: ID as never })
+      .compile();
+    expect(text).toContain('set "id" = cast($1 as uuid)');
+  });
+
+  it("INSERT", () => {
+    const { sql: text } = k
+      .with("person", (db) => db.selectFrom("pet").select("pet.id"))
+      .insertInto("person")
+      .values({ id: ID, name: "Taro" } as never)
+      .compile();
+    expect(text).toContain("values (cast($1 as uuid), $2)");
+  });
+
+  it("DELETE", () => {
+    const { sql: text } = k
+      .with("person", (db) => db.selectFrom("pet").select("pet.id"))
+      .deleteFrom("person")
+      .where("id", "=", ID as never)
+      .compile();
+    expect(text).toContain('where "id" = cast($1 as uuid)');
+  });
 });

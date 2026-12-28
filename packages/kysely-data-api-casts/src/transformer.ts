@@ -13,6 +13,7 @@ import {
   type ColumnUpdateNode,
   DataTypeNode,
   type DeleteQueryNode,
+  type FromNode,
   IdentifierNode,
   type InsertQueryNode,
   type JoinNode,
@@ -24,7 +25,7 @@ import {
   PrimitiveValueListNode,
   type QueryId,
   ReferenceNode,
-  type SelectQueryNode,
+  SelectQueryNode,
   TableNode,
   type UpdateQueryNode,
   ValueListNode,
@@ -63,7 +64,6 @@ export class AmbiguousColumnError extends Error {
  */
 const COMPARISON_OPERATORS = new Set([
   "=",
-  "==",
   "!=",
   "<>",
   "<",
@@ -97,7 +97,7 @@ function hasParameter(node: OperationNode): boolean {
 }
 
 type Frame = {
-  /** このクエリの FROM などが見えるスコープ。WHERE、SET、ON などはここで決める。 */
+  /** このクエリの FROM などが見えるスコープ。WHERE、SET などはここで決める（ON は JOIN の範囲で決める）。 */
   scope: Scope;
   /**
    * このクエリの CTE の名前だけを持ち、FROM などは持たないスコープ（`scope` の親）。
@@ -121,6 +121,28 @@ const LATERAL_JOIN_TYPES: ReadonlySet<JoinType> = new Set<JoinType>([
 /** 同じクエリの FROM が見えないところを変換する関数。 */
 type Outside = <R>(transform: () => R) => R;
 
+/** FROM などに並ぶ 1 つ。 */
+type Entry = { alias: string | undefined; source: Source };
+
+/** 1 つのクエリを変換するあいだの状態。 */
+type Query = {
+  frame: Frame;
+  outside: Outside;
+  /**
+   * FROM（UPDATE の FROM、DELETE の USING）と JOIN に、ここまでに並んだもの。暗に LATERAL な
+   * 関数呼び出しと LATERAL の派生テーブルからは、これだけが見える。UPDATE と DELETE の対象は
+   * 入れない（PostgreSQL は FROM や USING の中からの参照を断る）。
+   */
+  listed: Scope;
+  /** FROM の並びの最後のもの。後に続く JOIN の左端になる。 */
+  last?: Entry;
+};
+
+/** 派生テーブル（サブクエリ）か。LATERAL でなければ、同じクエリの FROM は見えない。 */
+function isDerivedTable(node: OperationNode): boolean {
+  return SelectQueryNode.is(node) || (AliasNode.is(node) && SelectQueryNode.is(node.node));
+}
+
 export class CastTransformer extends OperationNodeTransformer {
   readonly #types: ColumnTypes;
   readonly #schema: string;
@@ -137,75 +159,48 @@ export class CastTransformer extends OperationNodeTransformer {
     node: SelectQueryNode,
     queryId?: QueryId,
   ): SelectQueryNode {
-    return this.#inScope(
-      node,
-      queryId,
-      (scope) => {
-        for (const from of node.from?.froms ?? []) this.#addSource(scope, from);
-        for (const join of node.joins ?? []) this.#addSource(scope, join.table);
-        return undefined;
-      },
-      (n, outside) => {
-        const from = outside(() => this.transformNode(n.from, queryId));
-        const joins = this.#transformJoins(n.joins, queryId, outside);
-        const setOperations = outside(() => this.transformNodeList(n.setOperations, queryId));
-        const rest = super.transformSelectQuery(
-          { ...n, from: undefined, joins: undefined, setOperations: undefined },
-          queryId,
-        );
-        return { ...rest, from, joins, setOperations };
-      },
-    );
+    return this.#inScope(node, queryId, (n, query) => {
+      const from = this.#transformFrom(n.from, queryId, query);
+      const joins = this.#transformJoins(n.joins, queryId, query, query.last);
+      const setOperations = query.outside(() => this.transformNodeList(n.setOperations, queryId));
+      const rest = super.transformSelectQuery(
+        { ...n, from: undefined, joins: undefined, setOperations: undefined },
+        queryId,
+      );
+      return { ...rest, from, joins, setOperations };
+    });
   }
 
   protected override transformUpdateQuery(
     node: UpdateQueryNode,
     queryId?: QueryId,
   ): UpdateQueryNode {
-    return this.#inScope(
-      node,
-      queryId,
-      (scope) => {
-        const target = node.table ? this.#addSource(scope, node.table) : undefined;
-        for (const from of node.from?.froms ?? []) this.#addSource(scope, from);
-        for (const join of node.joins ?? []) this.#addSource(scope, join.table);
-        return target;
-      },
-      (n, outside) => {
-        const from = outside(() => this.transformNode(n.from, queryId));
-        const joins = this.#transformJoins(n.joins, queryId, outside);
-        const rest = super.transformUpdateQuery(
-          { ...n, from: undefined, joins: undefined },
-          queryId,
-        );
-        return { ...rest, from, joins };
-      },
-    );
+    return this.#inScope(node, queryId, (n, query) => {
+      const target = n.table ? this.#addTarget(query, n.table) : undefined;
+      const from = this.#transformFrom(n.from, queryId, query);
+      const joins = this.#transformJoins(n.joins, queryId, query, query.last ?? target);
+      const rest = super.transformUpdateQuery({ ...n, from: undefined, joins: undefined }, queryId);
+      return { ...rest, from, joins };
+    });
   }
 
   protected override transformDeleteQuery(
     node: DeleteQueryNode,
     queryId?: QueryId,
   ): DeleteQueryNode {
-    return this.#inScope(
-      node,
-      queryId,
-      (scope) => {
-        for (const from of node.from.froms) this.#addSource(scope, from);
-        for (const using of node.using?.tables ?? []) this.#addSource(scope, using);
-        for (const join of node.joins ?? []) this.#addSource(scope, join.table);
-        return undefined;
-      },
-      (n, outside) => {
-        const using = outside(() => this.transformNode(n.using, queryId));
-        const joins = this.#transformJoins(n.joins, queryId, outside);
-        const rest = super.transformDeleteQuery(
-          { ...n, using: undefined, joins: undefined },
-          queryId,
-        );
-        return { ...rest, using, joins };
-      },
-    );
+    return this.#inScope(node, queryId, (n, query) => {
+      const targets = n.from.froms.map((from) => this.#addTarget(query, from));
+      const using = n.using && {
+        ...n.using,
+        tables: this.#transformListed(n.using.tables, queryId, query),
+      };
+      const joins = this.#transformJoins(n.joins, queryId, query, query.last ?? targets.at(-1));
+      const rest = super.transformDeleteQuery(
+        { ...n, using: undefined, joins: undefined },
+        queryId,
+      );
+      return { ...rest, using, joins };
+    });
   }
 
   /** `INSERT INTO t (a, b) VALUES ($1, $2), ($3, $4)`。列と値を位置で突き合わせる。 */
@@ -213,17 +208,13 @@ export class CastTransformer extends OperationNodeTransformer {
     node: InsertQueryNode,
     queryId?: QueryId,
   ): InsertQueryNode {
-    return this.#inScope(
-      node,
-      queryId,
-      (scope) => (node.into ? this.#addSource(scope, node.into) : undefined),
-      (n, outside) => {
-        // VALUES や INSERT ... SELECT の中からは、挿入先のテーブルの列は見えない。
-        const values = outside(() => this.transformNode(n.values, queryId));
-        const rest = super.transformInsertQuery({ ...n, values: undefined }, queryId);
-        return this.#castInsertValues({ ...rest, values });
-      },
-    );
+    return this.#inScope(node, queryId, (n, query) => {
+      if (n.into) this.#addTarget(query, n.into);
+      // VALUES や INSERT ... SELECT の中からは、挿入先のテーブルの列は見えない。
+      const values = query.outside(() => this.transformNode(n.values, queryId));
+      const rest = super.transformInsertQuery({ ...n, values: undefined }, queryId);
+      return this.#castInsertValues({ ...rest, values });
+    });
   }
 
   /** MERGE は扱わない。中の列が外側のテーブルに決まらないよう、何も見えないスコープで囲む。 */
@@ -339,87 +330,141 @@ export class CastTransformer extends OperationNodeTransformer {
   /**
    * スコープを積んで、クエリを変換する。
    *
-   * WITH を先に変換して CTE の名前を登録し、それから FROM などを足す。こうすると、
-   * FROM に並ぶ名前が CTE を指すのかテーブルを指すのかが分かり、CTE の中からは
-   * まだ FROM が見えない。
+   * WITH を先に変換して CTE の名前を登録し、それから FROM などを左から順に足しながら
+   * 変換する。こうすると、FROM に並ぶ名前が CTE を指すのかテーブルを指すのかが分かり、
+   * CTE の中からはまだ FROM が見えず、FROM や JOIN の中からは右に並ぶものが見えない。
    */
   #inScope<T extends { readonly with?: WithNode }>(
     node: T,
     queryId: QueryId | undefined,
-    collect: (scope: Scope) => Source | undefined,
-    transform: (node: T, outside: Outside) => T,
+    transform: (node: T, query: Query) => T,
   ): T {
     const cteScope = new Scope(this.#frames.at(-1)?.scope);
     const frame: Frame = { scope: new Scope(cteScope), cteScope };
-    const outside: Outside = (run) => {
-      this.#frames.push({ scope: cteScope, cteScope });
-      try {
-        return run();
-      } finally {
-        this.#frames.pop();
-      }
-    };
+    const outside: Outside = (run) => this.#within(cteScope, cteScope, undefined, run);
     this.#frames.push(frame);
     try {
       const withNode = node.with
         ? outside(() => this.transformNode(node.with, queryId))
         : undefined;
-      frame.target = collect(frame.scope);
-      const transformed = transform({ ...node, with: undefined }, outside);
+      const query: Query = { frame, outside, listed: new Scope(cteScope) };
+      const transformed = transform({ ...node, with: undefined }, query);
       return withNode ? { ...transformed, with: withNode } : transformed;
     } finally {
       this.#frames.pop();
     }
   }
 
+  /** スコープを `scope` に替えて変換する。 */
+  #within<R>(scope: Scope, cteScope: Scope, target: Source | undefined, run: () => R): R {
+    this.#frames.push({ scope, cteScope, target });
+    try {
+      return run();
+    } finally {
+      this.#frames.pop();
+    }
+  }
+
+  /** UPDATE、INSERT、DELETE の対象を足す。SET と INSERT の列は、これで決まる。 */
+  #addTarget(query: Query, node: OperationNode): Entry {
+    const entry = this.#entryOf(query.frame.scope, node, true);
+    query.frame.scope.add(entry.alias, entry.source);
+    query.frame.target = entry.source;
+    return entry;
+  }
+
+  #transformFrom(
+    from: FromNode | undefined,
+    queryId: QueryId | undefined,
+    query: Query,
+  ): FromNode | undefined {
+    return from && { ...from, froms: this.#transformListed(from.froms, queryId, query) };
+  }
+
   /**
-   * JOIN を変換する。LATERAL でない JOIN の表（派生テーブルなど）からは同じクエリの FROM が
-   * 見えないので外で変換し、ON はこのクエリのスコープで変換する。
+   * FROM などに並ぶものを、左から順に変換してスコープに足す。派生テーブルからは同じクエリの
+   * FROM が見えないので外で変換する。関数呼び出しなどは暗に LATERAL で、左に並ぶものが見える。
+   */
+  #transformListed(
+    items: ReadonlyArray<OperationNode>,
+    queryId: QueryId | undefined,
+    query: Query,
+  ): ReadonlyArray<OperationNode> {
+    return items.map((item) => {
+      const transformed = isDerivedTable(item)
+        ? query.outside(() => this.transformNode(item, queryId))
+        : this.#within(query.listed, query.frame.cteScope, undefined, () =>
+            this.transformNode(item, queryId),
+          );
+      const entry = this.#entryOf(query.frame.scope, item, false);
+      query.frame.scope.add(entry.alias, entry.source);
+      query.listed.add(entry.alias, entry.source);
+      query.last = entry;
+      return transformed;
+    });
+  }
+
+  /**
+   * JOIN を左から順に変換する。`FROM a, b JOIN c ON ...` は `a, (b JOIN c)` と読まれ、ON からは
+   * 左端の `b` とここまでに JOIN したものだけが見える（後で JOIN するものも、`a` も見えない）。
+   * LATERAL でない派生テーブルは外で、LATERAL のものと関数呼び出しは左に並ぶものが見える
+   * ところで変換する。
    */
   #transformJoins(
     joins: ReadonlyArray<JoinNode> | undefined,
     queryId: QueryId | undefined,
-    outside: Outside,
+    query: Query,
+    left: Entry | undefined,
   ): ReadonlyArray<JoinNode> | undefined {
-    return joins?.map((join) => {
-      if (LATERAL_JOIN_TYPES.has(join.joinType)) return this.transformNode(join, queryId);
-      return {
-        kind: "JoinNode",
-        joinType: join.joinType,
-        table: outside(() => this.transformNode(join.table, queryId)),
-        on: this.transformNode(join.on, queryId),
-      };
+    if (!joins) return undefined;
+    const cteScope = query.frame.cteScope;
+    const tree = new Scope(cteScope);
+    if (left) tree.add(left.alias, left.source);
+    return joins.map((join) => {
+      const table =
+        isDerivedTable(join.table) && !LATERAL_JOIN_TYPES.has(join.joinType)
+          ? query.outside(() => this.transformNode(join.table, queryId))
+          : this.#within(query.listed, cteScope, undefined, () =>
+              this.transformNode(join.table, queryId),
+            );
+      const entry = this.#entryOf(query.frame.scope, join.table, false);
+      for (const scope of [query.frame.scope, query.listed, tree]) {
+        scope.add(entry.alias, entry.source);
+      }
+      const on = this.#within(tree, cteScope, undefined, () =>
+        this.transformNode(join.on, queryId),
+      );
+      return { ...join, table, on };
     });
   }
 
-  /** FROM などに並ぶものをスコープに足し、その正体を返す。 */
-  #addSource(scope: Scope, node: OperationNode): Source {
+  /**
+   * FROM などに並ぶものの名前と正体。`target` は UPDATE、INSERT、DELETE の対象で、PostgreSQL は
+   * 同じ名前の CTE があってもテーブルとして扱う。
+   */
+  #entryOf(scope: Scope, node: OperationNode, target: boolean): Entry {
     if (TableNode.is(node)) {
-      const source = this.#tableSource(scope, node);
-      scope.add(node.table.identifier.name, source);
-      return source;
+      return { alias: node.table.identifier.name, source: this.#tableSource(scope, node, target) };
     }
     if (AliasNode.is(node)) {
       const alias = IdentifierNode.is(node.alias) ? node.alias.name : undefined;
       const source: Source = TableNode.is(node.node)
-        ? this.#tableSource(scope, node.node)
+        ? this.#tableSource(scope, node.node, target)
         : { kind: "opaque" };
-      scope.add(alias, source);
-      return source;
+      return { alias, source };
     }
-    const source: Source = { kind: "opaque" };
-    scope.add(undefined, source);
-    return source;
+    return { alias: undefined, source: { kind: "opaque" } };
   }
 
   /**
-   * スキーマで修飾していない名前が CTE を指していれば opaque。表のスキーマと違うスキーマで
-   * 修飾していても、表の同じ名前のテーブルとは別物なので opaque。同じスキーマなら外して表を引く。
+   * スキーマで修飾していない名前が CTE を指していれば opaque（UPDATE などの対象は除く）。
+   * 表のスキーマと違うスキーマで修飾していても、表の同じ名前のテーブルとは別物なので opaque。
+   * 同じスキーマなら外して表を引く。
    */
-  #tableSource(scope: Scope, node: TableNode): Source {
+  #tableSource(scope: Scope, node: TableNode, target: boolean): Source {
     const name = node.table.identifier.name;
     if (!this.#isOwnSchema(node)) return { kind: "opaque" };
-    if (!node.table.schema && scope.isCte(name)) return { kind: "opaque" };
+    if (!target && !node.table.schema && scope.isCte(name)) return { kind: "opaque" };
     return { kind: "table", name };
   }
 
