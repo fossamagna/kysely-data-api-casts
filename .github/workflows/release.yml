@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: voidzero-dev/setup-vp@v1.23.3
         with:
-          node-version: 24
+          node-version: 26
           cache: true
       - run: vp run -r build
       # `vp run` does not pass GITHUB_TOKEN or the OIDC variables through to scripts,
