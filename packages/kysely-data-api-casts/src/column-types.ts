@@ -1,7 +1,10 @@
 /** テーブル名 → 列名 → キャスト先の型。キャストの要らない列は null。全テーブルの全列を持つ。 */
 export type ColumnTypes = Readonly<Record<string, Readonly<Record<string, string | null>>>>;
 
-/** udt 名 → キャスト先の型名。Task 6 で実際の Aurora の結果に合わせて確定する。 */
+/**
+ * udt 名 → キャスト先の型名。実際の Aurora の Data API で、Plugin なしでは落ちた型だけを入れる
+ * （docs/e2e-results.md）。numeric は数値なら通るが、文字列で渡すと落ちるので入れる。
+ */
 export const CAST_UDT: Readonly<Record<string, string>> = {
   uuid: "uuid",
   timestamptz: "timestamptz",
@@ -10,6 +13,7 @@ export const CAST_UDT: Readonly<Record<string, string>> = {
   time: "time",
   json: "json",
   jsonb: "jsonb",
+  numeric: "numeric",
 };
 
 const PLAIN_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;

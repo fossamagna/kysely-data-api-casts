@@ -35,3 +35,6 @@ dist-ssr
 
 # controller workspace
 .superpowers
+
+# e2e: column types generated from the cluster at run time
+e2e/.generated/

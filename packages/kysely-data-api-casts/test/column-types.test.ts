@@ -16,6 +16,17 @@ describe("castTargetFor", () => {
     ).toBe("timestamptz");
   });
 
+  it("casts numeric, which fails when the value is sent as a string", () => {
+    expect(
+      castTargetFor({
+        udtName: "numeric",
+        dataType: "numeric",
+        isEnum: false,
+        udtSchema: "pg_catalog",
+      }),
+    ).toBe("numeric");
+  });
+
   it("returns null for types that need no cast", () => {
     expect(
       castTargetFor({ udtName: "text", dataType: "text", isEnum: false, udtSchema: "pg_catalog" }),
@@ -84,7 +95,7 @@ describe("castTargetFor", () => {
 });
 
 describe("CAST_UDT", () => {
-  it("has the initial mapping", () => {
+  it("has the types that failed without a cast on Aurora's Data API", () => {
     expect(CAST_UDT).toEqual({
       uuid: "uuid",
       timestamptz: "timestamptz",
@@ -93,6 +104,7 @@ describe("CAST_UDT", () => {
       time: "time",
       json: "json",
       jsonb: "jsonb",
+      numeric: "numeric",
     });
   });
 });

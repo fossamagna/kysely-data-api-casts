@@ -12,3 +12,11 @@ catalog:
   vite-plus: 1.12.0
 overrides:
   vite@*: "catalog:"
+  kysely-data-api>kysely: ^0.29
+
+# kysely-data-api 2.0.0 imports the migration table names from "kysely", which 0.29 moved to "kysely/migration"
+patchedDependencies:
+  kysely-data-api@2.0.0: e2e/patches/kysely-data-api@2.0.0.patch
+
+allowBuilds:
+  esbuild: false

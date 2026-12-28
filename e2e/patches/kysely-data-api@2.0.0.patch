@@ -1,0 +1,10 @@
+diff --git a/dist/esm/postgres-introspector.js b/dist/esm/postgres-introspector.js
+index 25019b0..519b3c7 100644
+--- a/dist/esm/postgres-introspector.js
++++ b/dist/esm/postgres-introspector.js
+@@ -1,4 +1,4 @@
+-import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely";
++import { DEFAULT_MIGRATION_LOCK_TABLE, DEFAULT_MIGRATION_TABLE } from "kysely/migration";
+ import { sql } from "kysely";
+ export class PostgresIntrospector {
+     #db;
