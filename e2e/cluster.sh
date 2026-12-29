@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 確認用の一時的な Aurora PostgreSQL Serverless v2（Data API あり）を作る・消す。
-#   bash e2e/cluster.sh up     クラスタとインスタンスを作り、使えるまで待つ
-#   bash e2e/cluster.sh env    E2E_CLUSTER_ARN / E2E_SECRET_ARN / E2E_DATABASE を export 文で出す
-#   bash e2e/cluster.sh down   インスタンスとクラスタを最終スナップショットなしで消す
-# 認証情報は環境から取る（AWS_PROFILE、AWS_ACCESS_KEY_ID など）。既定のプロファイルは置かない。
+# Create and delete a temporary Aurora PostgreSQL Serverless v2 cluster (with Data API) for verification.
+#   bash e2e/cluster.sh up     create the cluster and instance and wait until they are available
+#   bash e2e/cluster.sh env    print E2E_CLUSTER_ARN / E2E_SECRET_ARN / E2E_DATABASE as export statements
+#   bash e2e/cluster.sh down   delete the instance and cluster without a final snapshot
+# Credentials come from the environment (AWS_PROFILE, AWS_ACCESS_KEY_ID, etc.). No default profile is set.
 set -euo pipefail
 
 export AWS_REGION="${AWS_REGION:-ap-northeast-1}"
@@ -14,10 +14,10 @@ INSTANCE_ID="${CLUSTER_ID}-1"
 DATABASE="e2e"
 PROJECT_TAG="kysely-data-api-casts-e2e"
 TAGS="Key=Project,Value=${PROJECT_TAG}"
-# Project タグの値を取る JMESPath（バッククオートは JMESPath のリテラルで、シェルの展開ではない）
+# JMESPath that extracts the Project tag value (the backquotes are a JMESPath literal, not shell expansion)
 # shellcheck disable=SC2016
 PROJECT_TAG_QUERY='TagList[?Key==`Project`].Value | [0]'
-# クラスタが消えるのを待つ上限（秒）
+# Maximum time to wait for the cluster to be deleted (seconds)
 DELETE_TIMEOUT_SECONDS="${DELETE_TIMEOUT_SECONDS:-1800}"
 
 die() {
@@ -63,7 +63,7 @@ up() {
   echo "up: $CLUSTER_ID is available" >&2
 }
 
-# aws の --output text は、値がないと "None" を出す。
+# aws --output text prints "None" when there is no value.
 require_value() {
   local name="$1" value="$2"
   if [ -z "$value" ] || [ "$value" = "None" ]; then
@@ -88,7 +88,7 @@ env_() {
   echo "export E2E_DATABASE=$DATABASE"
 }
 
-# このスクリプトが作ったもの（Project タグが付いている）でなければ止まる。
+# Stop unless the resource was created by this script (has the Project tag).
 require_project_tag() {
   local kind="$1" tag="$2"
   if [ "$tag" != "$PROJECT_TAG" ]; then
@@ -109,7 +109,7 @@ down() {
   fi
 
   if instance_exists; then
-    # 既に削除中なら、delete-db-instance は断られる。そのまま waiter で待つ。
+    # If deletion is already in progress, delete-db-instance is rejected. Just wait with the waiter.
     aws rds delete-db-instance --db-instance-identifier "$INSTANCE_ID" --skip-final-snapshot >/dev/null || true
     aws rds wait db-instance-deleted --db-instance-identifier "$INSTANCE_ID"
   fi
@@ -120,7 +120,7 @@ down() {
     if [ "$status" != "deleting" ]; then
       aws rds delete-db-cluster --db-cluster-identifier "$CLUSTER_ID" --skip-final-snapshot >/dev/null
     fi
-    # クラスタには waiter がないので、消えるまで見に行く
+    # There is no waiter for cluster deletion, so poll until it is gone
     local deadline=$((SECONDS + DELETE_TIMEOUT_SECONDS))
     while cluster_exists; do
       if [ "$SECONDS" -ge "$deadline" ]; then

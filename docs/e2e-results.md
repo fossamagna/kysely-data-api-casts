@@ -1,40 +1,40 @@
-# e2e の結果（実際の Aurora PostgreSQL、Data API）
+# e2e results (real Aurora PostgreSQL, Data API)
 
-2026-12-28 に流した。`e2e/data-api.e2e.test.ts` の結果をまとめる。
+Run on 2026-12-28. This summarizes the results of `e2e/data-api.e2e.test.ts`.
 
-## 環境
+## Environment
 
-- Aurora PostgreSQL 17.9（既定の版）、Serverless v2（最小 0 ACU、最大 1 ACU）、Data API あり。リージョンは ap-northeast-1。`bash e2e/cluster.sh up` で一時的に作り、確認のあとに `down` で消した。
+- Aurora PostgreSQL 17.9 (the default version), Serverless v2 (min 0 ACU, max 1 ACU), with Data API. Region ap-northeast-1. Created temporarily with `bash e2e/cluster.sh up` and deleted with `down` after the run.
 - kysely 0.29.10
-- Dialect は次の 2 つ。
-  - **cdk-blocks**：`aws-cdk-blocks` 1.0.1 の `Database` と `DatabaseCluster.fromExisting({ dataApi })`、`@aws-cdk-blocks/bb-database` 1.0.0 の `DatabaseDialect`。ローカルモード（`aws-runtime` の条件なし）で、手元の認証情報で Data API を呼ぶ。アプリの雛形は要らなかった。`Database` の id はアプリで 1 つに限られるので、Plugin あり・なしの Kysely で 1 つの `Database` を共有した。
-  - **kysely-data-api**：2.0.0 の `DataApiDialect`（`mode: "postgres"`）。kysely の peer は `^0.27.4` だが、`pnpm-workspace.yaml` の overrides で 0.29 を使う。0.29 は `DEFAULT_MIGRATION_TABLE` などを `kysely/migration` に移したので、`e2e/patches/kysely-data-api@2.0.0.patch` で import 先を直した（e2e だけが使う）。
-- 列の型の表（`COLUMN_TYPES`）は、テストの最初に `main(['generate', ...])` でこのクラスタから生成した。
+- Two Dialects:
+  - **cdk-blocks**: `Database` and `DatabaseCluster.fromExisting({ dataApi })` from `aws-cdk-blocks` 1.0.1, and `DatabaseDialect` from `@aws-cdk-blocks/bb-database` 1.0.0. In local mode (without the `aws-runtime` condition), it calls the Data API with local credentials. No app scaffold was needed. Only one `Database` id is allowed per app, so the Kysely instances with and without the Plugin shared one `Database`.
+  - **kysely-data-api**: `DataApiDialect` from 2.0.0 (`mode: "postgres"`). Its kysely peer is `^0.27.4`, but 0.29 is used through overrides in `pnpm-workspace.yaml`. 0.29 moved `DEFAULT_MIGRATION_TABLE` and others to `kysely/migration`, so `e2e/patches/kysely-data-api@2.0.0.patch` fixes the import paths (used only by e2e).
+- The column type map (`COLUMN_TYPES`) was generated from this cluster with `main(['generate', ...])` at the start of the test.
 
-## 流したもの
+## What was run
 
-型ごと、Dialect ごとに、`where =`、`in`、`insert`、`update`、`on conflict do update` を、Plugin ありとなしの両方で流した。`on conflict do update` は、VALUES には id だけを入れ、型のある値は `DO UPDATE SET` にだけ置いた。2 つのテーブルを使う JOIN と相関サブクエリ（uuid の列）も流した。
+For each type and each Dialect, `where =`, `in`, `insert`, `update`, and `on conflict do update` were run both with and without the Plugin. For `on conflict do update`, VALUES contained only the id, and the typed value was placed only in `DO UPDATE SET`. A JOIN and a correlated subquery across two tables (on a uuid column) were also run.
 
-値は次のように渡した。文字列のほか、日時の型には `Date` も試した（cdk-blocks は ISO の文字列で、kysely-data-api は `typeHint: "TIMESTAMP"` 付きで送る）。
+Values were passed as follows. Besides strings, `Date` was also tried for date/time types (cdk-blocks sends it as an ISO string; kysely-data-api sends it with `typeHint: "TIMESTAMP"`).
 
-| 行 | 値 |
+| Row | Value |
 |---|---|
 | uuid | `'7f1c2a3b-…'` |
-| timestamptz / timestamp / date / time | 文字列（`'2026-01-02T03:04:05.000Z'`、`'2026-01-02 03:04:05'`、`'2026-01-02'`、`'03:04:05'`） |
-| `(Date)` の付いた行 | `new Date(...)` |
-| json / jsonb | JSON の文字列 `'{"a":1}'` |
+| timestamptz / timestamp / date / time | strings (`'2026-01-02T03:04:05.000Z'`, `'2026-01-02 03:04:05'`, `'2026-01-02'`, `'03:04:05'`) |
+| rows marked `(Date)` | `new Date(...)` |
+| json / jsonb | JSON string `'{"a":1}'` |
 | enum | `'happy'` |
 | text / int4 / bool | `'hello'` / `42` / `true` |
-| numeric | `12.5`（数値） |
-| numeric (string) | `'12.5'`（文字列） |
+| numeric | `12.5` (number) |
+| numeric (string) | `'12.5'` (string) |
 
-json には `=` の演算子がないので、`where =` と `in` は流していない（表では `-`）。
+json has no `=` operator, so `where =` and `in` were not run for it (`-` in the table).
 
-## Plugin なし
+## Without the Plugin
 
-各セルは「cdk-blocks / kysely-data-api」。
+Each cell is "cdk-blocks / kysely-data-api".
 
-| 型 | where = | in | insert | update | on conflict do update |
+| Type | where = | in | insert | update | on conflict do update |
 |---|---|---|---|---|---|
 | uuid | NG / NG | NG / NG | NG / NG | NG / NG | NG / NG |
 | timestamptz | NG / NG | NG / NG | NG / NG | NG / NG | NG / NG |
@@ -53,46 +53,46 @@ json には `=` の演算子がないので、`where =` と `in` は流してい
 | numeric (string) | NG / NG | NG / NG | NG / NG | NG / NG | NG / NG |
 | bool | ok / ok | ok / ok | ok / ok | ok / ok | ok / ok |
 
-| 2 つのテーブル（uuid） | join | correlated subquery |
+| Two tables (uuid) | join | correlated subquery |
 |---|---|---|
 | | NG / NG | NG / NG |
 
-エラーは 2 種類だけで、どちらの Dialect でも同じだった（cdk-blocks は `QueryFailed` の `cause` に PostgreSQL のエラーを持つ）。
+There were only two kinds of errors, and they were the same for both Dialects (cdk-blocks holds the PostgreSQL error in the `cause` of `QueryFailed`).
 
-- 比較（`where =`、`in`、JOIN、相関サブクエリ）：`ERROR: operator does not exist: uuid = text`（SQLState 42883）。型の名前は列ごとに `timestamp with time zone`、`date`、`time without time zone`、`jsonb`、`mood`、`numeric` などに変わる。
-- 書き込み（`insert`、`update`、`on conflict do update`）：`ERROR: column "c_uuid" is of type uuid but expression is of type text`（SQLState 42804）。
+- Comparisons (`where =`, `in`, JOIN, correlated subquery): `ERROR: operator does not exist: uuid = text` (SQLState 42883). The type name varies by column: `timestamp with time zone`, `date`, `time without time zone`, `jsonb`, `mood`, `numeric`, and so on.
+- Writes (`insert`, `update`, `on conflict do update`): `ERROR: column "c_uuid" is of type uuid but expression is of type text` (SQLState 42804).
 
-kysely-data-api で `Date` が通るのは、`typeHint: "TIMESTAMP"` で timestamp として送られ、PostgreSQL が timestamp から timestamptz や date へ自分で変換するから。cdk-blocks は `Date` を typeHint のない文字列で送るので落ちる。
+`Date` works with kysely-data-api because it is sent as a timestamp with `typeHint: "TIMESTAMP"`, and PostgreSQL itself converts timestamp to timestamptz or date. cdk-blocks sends `Date` as a string without a typeHint, so it fails.
 
-## Plugin あり
+## With the Plugin
 
-2 つの Dialect とも、上のすべて（JOIN と相関サブクエリを含む）が通った。`where =` と `in` では、入れた行が返ることも確かめた。`numeric`（数値）に `::numeric` を付けても通る。
+Everything above (including the JOIN and the correlated subquery) passed with both Dialects. For `where =` and `in`, the test also confirmed that the inserted row is returned. Adding `::numeric` to `numeric` (number) also works.
 
 ```
 Test Files  1 passed (1)
      Tests  322 passed | 8 skipped (330)
 ```
 
-skipped の 8 件は、json の `where =` と `in`（2 Dialect × Plugin あり・なし）。
+The 8 skipped tests are json's `where =` and `in` (2 Dialects × with/without the Plugin).
 
-## 確定した CAST_UDT
+## Final CAST_UDT
 
-Plugin なしで、どちらかの Dialect で落ちた型はすべて残した。両方の Dialect ですべて通った型（外せる型）は、初めの一覧にはなかった。
+Every type that failed without the Plugin on either Dialect was kept. None of the types in the initial list passed everything on both Dialects (i.e. none could be removed).
 
-| udt | キャスト先 | 根拠 |
+| udt | Cast target | Reason |
 |---|---|---|
-| uuid | uuid | 両方の Dialect で全操作が NG |
-| timestamptz | timestamptz | 文字列は両方で NG。`Date` も cdk-blocks で NG |
-| timestamp | timestamp | 同上 |
-| date | date | 同上 |
-| time | time | 両方で NG |
-| json | json | 書き込みが両方で NG |
-| jsonb | jsonb | 両方で NG |
-| numeric | numeric | **追加した。** 数値で渡せば通るが、文字列で渡すと両方の Dialect で NG。pg ドライバ経由の Kysely は numeric を文字列で返すので、その値をそのまま渡すことがある。数値に `::numeric` を付けても通ることを確かめた |
+| uuid | uuid | All operations NG on both Dialects |
+| timestamptz | timestamptz | Strings NG on both. `Date` also NG on cdk-blocks |
+| timestamp | timestamp | Same as above |
+| date | date | Same as above |
+| time | time | NG on both |
+| json | json | Writes NG on both |
+| jsonb | jsonb | NG on both |
+| numeric | numeric | **Added.** Works when passed as a number, but NG on both Dialects when passed as a string. Kysely over the pg driver returns numeric as a string, so that value may be passed back as is. Confirmed that adding `::numeric` to a number also works |
 
-enum は `CAST_UDT` ではなく `castTargetFor` が `スキーマ.型名` で扱う（両方で NG だったので、キャストが要ることを確かめた）。text、int4、bool、数値で渡す numeric はキャストなしで通る。
+Enums are handled not by `CAST_UDT` but by `castTargetFor` as `schema.type_name` (NG on both, confirming that a cast is needed). text, int4, bool, and numeric passed as a number work without a cast.
 
-## 試していないこと
+## Not tested
 
-- int8、float、interval、bytea、配列などの型。
-- 文字列で渡す int4（`'42'`）。int8 を文字列で扱うアプリでは numeric と同じ穴があるはずだが、確かめていない。
+- Types such as int8, float, interval, bytea, and arrays.
+- int4 passed as a string (`'42'`). Apps that handle int8 as strings likely have the same gap as numeric, but this has not been verified.

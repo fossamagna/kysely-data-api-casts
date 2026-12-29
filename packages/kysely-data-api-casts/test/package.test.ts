@@ -1,4 +1,4 @@
-// npm のページから、リポジトリと README のリンクがたどれるか。
+// Whether the repository and README links can be followed from the npm page.
 import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
 

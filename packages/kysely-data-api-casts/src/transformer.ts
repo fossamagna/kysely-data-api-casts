@@ -1,8 +1,8 @@
-// 型のある列へ渡すパラメータを、CastNode で包む。
+// Wrap parameters passed to typed columns in a CastNode.
 //
-// CastNode / DataTypeNode / OperationNodeTransformer は kysely のルートから
-// 公開されているが、型定義では @internal と注記されている。kysely は peer で
-// 0.29 系に限り、コンパイル結果の SQL を検査するテストを安全網に置いている。
+// CastNode / DataTypeNode / OperationNodeTransformer are exported from the kysely root,
+// but are marked @internal in the type definitions. kysely is pinned to 0.29.x as a peer,
+// and tests that inspect the compiled SQL serve as a safety net.
 
 import {
   AliasNode,
@@ -38,8 +38,8 @@ import type { ColumnTypes } from "./column-types.js";
 import { lookupColumn, Scope, type Source } from "./scope.js";
 
 /**
- * 修飾されていない列名が、スコープにある 2 つ以上のテーブルにあり、キャスト先が割れているときに投げる。
- * PostgreSQL 自身も、この書き方は ambiguous として断る。
+ * Thrown when an unqualified column name exists in two or more tables in scope with differing cast
+ * targets. PostgreSQL itself also rejects this as ambiguous.
  */
 export class AmbiguousColumnError extends Error {
   readonly column: string;
@@ -58,10 +58,10 @@ export class AmbiguousColumnError extends Error {
 }
 
 /**
- * キャストを付ける比較の演算子。
+ * Comparison operators that get casts.
  *
- * `?`（jsonb ? text）や `->>`、`like` などは右辺の型が列の型と違うので、包むと
- * 通っているクエリを壊す。左右が同じ型になる比較だけに絞る。
+ * For `?` (jsonb ? text), `->>`, `like`, etc. the right-hand type differs from the column type, so
+ * wrapping would break working queries. Limit to comparisons where both sides have the same type.
  */
 const COMPARISON_OPERATORS = new Set([
   "=",
@@ -77,19 +77,19 @@ const COMPARISON_OPERATORS = new Set([
   "is not distinct from",
 ]);
 
-/** パラメータとして束縛される値か。immediate な値（`IS NULL` の null など）は SQL に直接書き出される。 */
+/** Whether the value is bound as a parameter. Immediate values (such as the null in `IS NULL`) are written directly into the SQL. */
 function isParameter(node: OperationNode): node is ValueNode {
   return ValueNode.is(node) && !node.immediate;
 }
 
-/** パラメータだけを包む。関数呼び出し、既に包んだもの、immediate な値には触れない。 */
+/** Wrap parameters only. Function calls, already wrapped nodes, and immediate values are left untouched. */
 function wrap(node: OperationNode, cast: string): OperationNode {
   if (!isParameter(node)) return node;
-  // DataTypeNode は文字列をそのまま SQL に書き出す。enum（`public.mood`）も同じように通る。
+  // DataTypeNode writes the string into the SQL as is. Enums (`public.mood`) pass through the same way.
   return CastNode.create(node, DataTypeNode.create(cast as ColumnDataType));
 }
 
-/** 右辺に包めるパラメータがあるか。 */
+/** Whether the right-hand side has a parameter that can be wrapped. */
 function hasParameter(node: OperationNode): boolean {
   if (isParameter(node)) return true;
   if (PrimitiveValueListNode.is(node)) return node.values.length > 0;
@@ -98,19 +98,19 @@ function hasParameter(node: OperationNode): boolean {
 }
 
 type Frame = {
-  /** このクエリの FROM などが見えるスコープ。WHERE、SET などはここで決める（ON は JOIN の範囲で決める）。 */
+  /** Scope that sees this query's FROM items. WHERE, SET, etc. are resolved here (ON is resolved within the JOIN). */
   scope: Scope;
   /**
-   * このクエリの CTE の名前だけを持ち、FROM などは持たないスコープ（`scope` の親）。
-   * LATERAL でない FROM の中のサブクエリ、UNION などの 2 つ目以降の枝、INSERT の
-   * VALUES や SELECT は、同じクエリの FROM が見えないので、ここを親にする。
+   * Scope holding only this query's CTE names, without FROM items (the parent of `scope`).
+   * Non-LATERAL subqueries in FROM, the second and later branches of UNION etc., and INSERT's
+   * VALUES or SELECT cannot see the same query's FROM, so they use this as their parent.
    */
   cteScope: Scope;
-  /** UPDATE と INSERT の対象。SET と INSERT の列は、これで決まる。 */
+  /** The UPDATE or INSERT target. SET and INSERT columns are resolved against it. */
   target?: Source;
 };
 
-/** 同じ FROM に並ぶ、左のものが見える JOIN。 */
+/** A JOIN in the same FROM that can see the items to its left. */
 const LATERAL_JOIN_TYPES: ReadonlySet<JoinType> = new Set<JoinType>([
   "LateralInnerJoin",
   "LateralLeftJoin",
@@ -119,32 +119,32 @@ const LATERAL_JOIN_TYPES: ReadonlySet<JoinType> = new Set<JoinType>([
   "OuterApply",
 ]);
 
-/** 同じクエリの FROM が見えないところを変換する関数。 */
+/** Function that transforms a part that cannot see the same query's FROM. */
 type Outside = <R>(transform: () => R) => R;
 
-/** FROM などに並ぶ 1 つ。 */
+/** One FROM item. */
 type Entry = { alias: string | undefined; source: Source };
 
-/** 1 つのクエリを変換するあいだの状態。 */
+/** State while transforming one query. */
 type Query = {
   frame: Frame;
   outside: Outside;
   /**
-   * FROM（UPDATE の FROM、DELETE の USING）と JOIN に、ここまでに並んだもの。暗に LATERAL な
-   * 関数呼び出しと LATERAL の派生テーブルからは、これだけが見える。UPDATE と DELETE の対象は
-   * 入れない（PostgreSQL は FROM や USING の中からの参照を断る）。
+   * Items listed so far in FROM (UPDATE's FROM, DELETE's USING) and JOIN. Implicitly LATERAL
+   * function calls and LATERAL derived tables see only these. UPDATE and DELETE targets are not
+   * included (PostgreSQL rejects references to them from inside FROM or USING).
    */
   listed: Scope;
-  /** FROM の並びの最後のもの。後に続く JOIN の左端になる。 */
+  /** The last FROM item. It becomes the leftmost item of the JOINs that follow. */
   last?: Entry;
 };
 
-/** 派生テーブル（サブクエリ）か。LATERAL でなければ、同じクエリの FROM は見えない。 */
+/** Whether it is a derived table (subquery). Unless LATERAL, it cannot see the same query's FROM. */
 function isDerivedTable(node: OperationNode): boolean {
   return SelectQueryNode.is(node) || (AliasNode.is(node) && SelectQueryNode.is(node.node));
 }
 
-/** 生の SQL か。中で何が見えるかは読めないので、FROM や JOIN に並ぶものは何も見えないところで変換する。 */
+/** Whether it is raw SQL. What it sees cannot be known, so raw SQL in FROM or JOIN is transformed in an empty scope. */
 function isRawSql(node: OperationNode): boolean {
   return RawNode.is(node) || (AliasNode.is(node) && RawNode.is(node.node));
 }
@@ -154,7 +154,7 @@ export class CastTransformer extends OperationNodeTransformer {
   readonly #schema: string;
   readonly #frames: Frame[] = [];
 
-  /** @param schema 表を作ったスキーマ。これと違うスキーマで修飾したテーブルには触れない。 */
+  /** @param schema The schema the map was generated from. Tables qualified with a different schema are left untouched. */
   constructor(types: ColumnTypes, schema: string) {
     super();
     this.#types = types;
@@ -209,28 +209,28 @@ export class CastTransformer extends OperationNodeTransformer {
     });
   }
 
-  /** `INSERT INTO t (a, b) VALUES ($1, $2), ($3, $4)`。列と値を位置で突き合わせる。 */
+  /** `INSERT INTO t (a, b) VALUES ($1, $2), ($3, $4)`. Columns and values are matched by position. */
   protected override transformInsertQuery(
     node: InsertQueryNode,
     queryId?: QueryId,
   ): InsertQueryNode {
     return this.#inScope(node, queryId, (n, query) => {
       if (n.into) this.#addTarget(query, n.into);
-      // VALUES や INSERT ... SELECT の中からは、挿入先のテーブルの列は見えない。
+      // The target table's columns are not visible from inside VALUES or INSERT ... SELECT.
       const values = query.outside(() => this.transformNode(n.values, queryId));
       const rest = super.transformInsertQuery({ ...n, values: undefined }, queryId);
       return this.#castInsertValues({ ...rest, values });
     });
   }
 
-  /** MERGE は扱わない。中の列が外側のテーブルに決まらないよう、何も見えないスコープで囲む。 */
+  /** MERGE is not handled. Wrap it in an empty scope so its columns do not resolve to outer tables. */
   protected override transformMergeQuery(node: MergeQueryNode, queryId?: QueryId): MergeQueryNode {
     return this.#opaque(() => super.transformMergeQuery(node, queryId));
   }
 
   /**
-   * CTE の名前を、いまのクエリのスコープに足しながら中身を変換する。
-   * 再帰でない CTE の中からは、自分の名前は見えない（同じ名前のテーブルを指す）。
+   * Transform CTE bodies while adding their names to the current query's scope.
+   * Inside a non-recursive CTE, its own name is not visible (it refers to the table of that name).
    */
   protected override transformWith(node: WithNode, queryId?: QueryId): WithNode {
     const scope = this.#frames.at(-1)?.cteScope;
@@ -245,7 +245,7 @@ export class CastTransformer extends OperationNodeTransformer {
     return { kind: "WithNode", expressions, recursive: node.recursive };
   }
 
-  /** `WHERE id = $1` と `WHERE id IN ($1, $2)`。 */
+  /** `WHERE id = $1` and `WHERE id IN ($1, $2)`. */
   protected override transformBinaryOperation(
     node: BinaryOperationNode,
     queryId?: QueryId,
@@ -262,7 +262,7 @@ export class CastTransformer extends OperationNodeTransformer {
     const cast = this.#castForReference(transformed.leftOperand);
     if (!cast) return transformed;
 
-    // IN のリストは PrimitiveValueListNode にまとまっている。1 つずつ包むため開く。
+    // An IN list is grouped in a PrimitiveValueListNode. Unpack it to wrap each value.
     if (PrimitiveValueListNode.is(right)) {
       return {
         ...transformed,
@@ -280,7 +280,7 @@ export class CastTransformer extends OperationNodeTransformer {
     return { ...transformed, rightOperand: wrap(right, cast) };
   }
 
-  /** `UPDATE ... SET col = $1` と `ON CONFLICT DO UPDATE SET col = $1`。 */
+  /** `UPDATE ... SET col = $1` and `ON CONFLICT DO UPDATE SET col = $1`. */
   protected override transformColumnUpdate(
     node: ColumnUpdateNode,
     queryId?: QueryId,
@@ -327,11 +327,11 @@ export class CastTransformer extends OperationNodeTransformer {
   }
 
   /**
-   * スコープを積んで、クエリを変換する。
+   * Push a scope and transform the query.
    *
-   * WITH を先に変換して CTE の名前を登録し、それから FROM などを左から順に足しながら
-   * 変換する。こうすると、FROM に並ぶ名前が CTE を指すのかテーブルを指すのかが分かり、
-   * CTE の中からはまだ FROM が見えず、FROM や JOIN の中からは右に並ぶものが見えない。
+   * Transform WITH first to register CTE names, then transform FROM items from left to right,
+   * adding each to the scope. This way, names in FROM resolve to either a CTE or a table, FROM is
+   * not yet visible inside CTEs, and items to the right are not visible inside FROM or JOIN.
    */
   #inScope<T extends { readonly with?: WithNode }>(
     node: T,
@@ -354,14 +354,14 @@ export class CastTransformer extends OperationNodeTransformer {
     }
   }
 
-  /** 何も見えないスコープで変換する。中の列はどのテーブルにも決まらず、キャストは付かない。 */
+  /** Transform in an empty scope. Columns inside resolve to no table and get no cast. */
   #opaque<R>(run: () => R): R {
     const scope = new Scope();
     scope.add(undefined, { kind: "opaque" });
     return this.#within(scope, scope, undefined, run);
   }
 
-  /** スコープを `scope` に替えて変換する。 */
+  /** Transform with the scope replaced by `scope`. */
   #within<R>(scope: Scope, cteScope: Scope, target: Source | undefined, run: () => R): R {
     this.#frames.push({ scope, cteScope, target });
     try {
@@ -371,7 +371,7 @@ export class CastTransformer extends OperationNodeTransformer {
     }
   }
 
-  /** UPDATE、INSERT、DELETE の対象を足す。SET と INSERT の列は、これで決まる。 */
+  /** Add the UPDATE, INSERT, or DELETE target. SET and INSERT columns are resolved against it. */
   #addTarget(query: Query, node: OperationNode): Entry {
     const entry = this.#entryOf(query.frame.scope, node, true);
     query.frame.scope.add(entry.alias, entry.source);
@@ -388,9 +388,9 @@ export class CastTransformer extends OperationNodeTransformer {
   }
 
   /**
-   * FROM などに並ぶものを、左から順に変換してスコープに足す。派生テーブルからは同じクエリの
-   * FROM が見えないので外で変換する。生の SQL は中が読めないので何も見えないところで変換する。
-   * 関数呼び出しなどは暗に LATERAL で、左に並ぶものが見える。
+   * Transform FROM items from left to right, adding each to the scope. Derived tables cannot see
+   * the same query's FROM, so they are transformed outside it. Raw SQL cannot be read, so it is
+   * transformed in an empty scope. Function calls etc. are implicitly LATERAL and see items to the left.
    */
   #transformListed(
     items: ReadonlyArray<OperationNode>,
@@ -414,10 +414,10 @@ export class CastTransformer extends OperationNodeTransformer {
   }
 
   /**
-   * JOIN を左から順に変換する。`FROM a, b JOIN c ON ...` は `a, (b JOIN c)` と読まれ、ON からは
-   * 左端の `b` とここまでに JOIN したものだけが見える（後で JOIN するものも、`a` も見えない）。
-   * LATERAL でない派生テーブルは外で、生の SQL は何も見えないところで、LATERAL のものと
-   * 関数呼び出しは左に並ぶものが見えるところで変換する。
+   * Transform JOINs from left to right. `FROM a, b JOIN c ON ...` parses as `a, (b JOIN c)`, and ON
+   * sees only the leftmost `b` and what has been joined so far (neither later joins nor `a`).
+   * Non-LATERAL derived tables are transformed outside, raw SQL in an empty scope, and LATERAL
+   * items and function calls where the items to the left are visible.
    */
   #transformJoins(
     joins: ReadonlyArray<JoinNode> | undefined,
@@ -450,8 +450,8 @@ export class CastTransformer extends OperationNodeTransformer {
   }
 
   /**
-   * FROM などに並ぶものの名前と正体。`target` は UPDATE、INSERT、DELETE の対象で、PostgreSQL は
-   * 同じ名前の CTE があってもテーブルとして扱う。
+   * Name and kind of a FROM item. `target` is the UPDATE, INSERT, or DELETE target, which
+   * PostgreSQL treats as a table even if a CTE of the same name exists.
    */
   #entryOf(scope: Scope, node: OperationNode, target: boolean): Entry {
     if (TableNode.is(node)) {
@@ -468,9 +468,9 @@ export class CastTransformer extends OperationNodeTransformer {
   }
 
   /**
-   * スキーマで修飾していない名前が CTE を指していれば opaque（UPDATE などの対象は除く）。
-   * 表のスキーマと違うスキーマで修飾していても、表の同じ名前のテーブルとは別物なので opaque。
-   * 同じスキーマなら外して表を引く。
+   * An unqualified name that refers to a CTE is opaque (except for UPDATE etc. targets).
+   * A name qualified with a schema other than the map's is a different table from the one in the
+   * map, so it is opaque too. If the schema matches, strip it and look up the map.
    */
   #tableSource(scope: Scope, node: TableNode, target: boolean): Source {
     const name = node.table.identifier.name;
@@ -479,13 +479,13 @@ export class CastTransformer extends OperationNodeTransformer {
     return { kind: "table", name };
   }
 
-  /** スキーマで修飾していないか、表のスキーマで修飾しているか。 */
+  /** Whether the name is unqualified or qualified with the map's schema. */
   #isOwnSchema(node: TableNode): boolean {
     const schema = node.table.schema;
     return !schema || schema.name === this.#schema;
   }
 
-  /** 比較の左辺の列のキャスト先。列でないもの、決まらないものは undefined。 */
+  /** Cast target of the column on the left of a comparison. undefined if it is not a column or cannot be resolved. */
   #castForReference(node: OperationNode): string | null | undefined {
     if (ColumnNode.is(node)) return this.#castForUnqualified(node.column.name);
     if (ReferenceNode.is(node) && ColumnNode.is(node.column)) {
@@ -497,7 +497,7 @@ export class CastTransformer extends OperationNodeTransformer {
     return undefined;
   }
 
-  /** SET と INSERT の列のキャスト先。修飾されていなければ、対象のテーブルの列。 */
+  /** Cast target of a SET or INSERT column. If unqualified, it is a column of the target table. */
   #castForTargetColumn(node: OperationNode): string | null | undefined {
     if (ReferenceNode.is(node) && node.table) return this.#castForReference(node);
     const column = ColumnNode.is(node)

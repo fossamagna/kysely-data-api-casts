@@ -54,7 +54,7 @@ describe("cli main", () => {
 
   it("--check reports other read errors instead of calling the file out of date", async () => {
     const t = setup();
-    // 出力先がディレクトリだと、読むと EISDIR になる。
+    // If the output path is a directory, reading it fails with EISDIR.
     expect(await main([...base, "--out", t.dir, "--check"], t.deps)).toBe(1);
     expect(t.e.join("")).toContain("EISDIR");
     expect(t.e.join("")).not.toContain("out of date");

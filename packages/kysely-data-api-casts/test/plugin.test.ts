@@ -1,8 +1,8 @@
-// キャストが SQL のどこに付くかを、コンパイル結果の文字列で確かめる。
+// Check where casts are added in the SQL by looking at the compiled string.
 //
-// PGlite やドライバ経由では文字列が暗黙に変換されて通ってしまうので、
-// 組み立てた SQL そのものを見るしかない。kysely を上げてノードの形が
-// 変わったときも、ここで落ちる。
+// Through PGlite or a driver, strings are implicitly converted and pass anyway,
+// so the only option is to inspect the built SQL itself. These tests also fail
+// when a kysely upgrade changes the shape of the nodes.
 
 import {
   DummyDriver,
@@ -62,20 +62,20 @@ function dialect() {
   };
 }
 
-/** 実行はせず、SQL を組み立てるだけの Kysely。 */
+/** A Kysely that only builds SQL without executing it. */
 const k = new Kysely<DB>({ dialect: dialect(), plugins: [createCastPlugin(types)] });
-/** 比べるための、Plugin なしの Kysely。 */
+/** A Kysely without the Plugin, for comparison. */
 const plain = new Kysely<DB>({ dialect: dialect() });
 
 const ID = "00000000-0000-0000-0000-000000000000";
 
-describe("キャストが付く", () => {
-  it("uuid 列との比較", () => {
+describe("adds casts", () => {
+  it("comparison with a uuid column", () => {
     const { sql: text } = k.selectFrom("person").select("id").where("id", "=", ID).compile();
     expect(text).toContain('where "id" = cast($1 as uuid)');
   });
 
-  it("修飾された参照でも付く", () => {
+  it("also for qualified references", () => {
     const { sql: text } = k
       .selectFrom("pet as pt")
       .innerJoin("person as p", "p.id", "pt.owner_id")
@@ -85,12 +85,12 @@ describe("キャストが付く", () => {
     expect(text).toContain('"pt"."owner_id" = cast($1 as uuid)');
   });
 
-  it("IN のリストは 1 つずつ包む", () => {
+  it("wraps each value in an IN list", () => {
     const { sql: text } = k.selectFrom("person").select("id").where("id", "in", [ID, ID]).compile();
     expect(text).toContain('where "id" in (cast($1 as uuid), cast($2 as uuid))');
   });
 
-  it("timestamptz 列への UPDATE", () => {
+  it("UPDATE of a timestamptz column", () => {
     const { sql: text } = k
       .updateTable("pet")
       .set({ adopted_at: "2026-10-15T09:00:00Z" })
@@ -99,7 +99,7 @@ describe("キャストが付く", () => {
     expect(text).toContain('set "adopted_at" = cast($1 as timestamptz)');
   });
 
-  it("INSERT の各列", () => {
+  it("each column of an INSERT", () => {
     const { sql: text } = k
       .insertInto("pet")
       .values({ owner_id: ID, name: "Pochi", adopted_at: "2026-10-15T09:00:00Z" })
@@ -107,7 +107,7 @@ describe("キャストが付く", () => {
     expect(text).toContain("values (cast($1 as uuid), $2, cast($3 as timestamptz))");
   });
 
-  it("複数行 INSERT はどの行にも付く", () => {
+  it("every row of a multi-row INSERT", () => {
     const { sql: text } = k
       .insertInto("pet")
       .values([
@@ -120,9 +120,9 @@ describe("キャストが付く", () => {
     );
   });
 
-  it("jsonb 列", () => {
-    // 値は呼び出し側で JSON.stringify 済みのテキストを渡す。ここでは
-    // キャストが付くことと、値に触れないことだけを見る。
+  it("jsonb column", () => {
+    // The caller passes text already processed by JSON.stringify. This only checks
+    // that a cast is added and that the value is left untouched.
     const { sql: text, parameters } = k
       .insertInto("person")
       .values({ id: ID, name: "Taro", profile: JSON.stringify({ from: "a", to: "b" }) })
@@ -131,7 +131,7 @@ describe("キャストが付く", () => {
     expect(parameters[2]).toBe('{"from":"a","to":"b"}');
   });
 
-  it("jsonb 列への null", () => {
+  it("null to a jsonb column", () => {
     const { sql: text } = k
       .insertInto("person")
       .values({ id: ID, name: "Taro", profile: null })
@@ -139,7 +139,7 @@ describe("キャストが付く", () => {
     expect(text).toContain("values (cast($1 as uuid), $2, cast($3 as jsonb))");
   });
 
-  it("date 列", () => {
+  it("date column", () => {
     const { sql: text } = k
       .selectFrom("person")
       .select("id")
@@ -149,14 +149,14 @@ describe("キャストが付く", () => {
   });
 });
 
-describe("キャストが付かない", () => {
-  it("text 列", () => {
+describe("does not add casts", () => {
+  it("text column", () => {
     const { sql: text } = k.selectFrom("person").select("id").where("name", "=", "Taro").compile();
     expect(text).toContain('where "name" = $1');
     expect(text).not.toContain("cast(");
   });
 
-  it("関数呼び出しは包まない", () => {
+  it("does not wrap function calls", () => {
     const { sql: text } = k
       .updateTable("pet")
       .set({ adopted_at: sql<string>`now()`, name: "Tama" })
@@ -166,8 +166,8 @@ describe("キャストが付かない", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("IS NULL は包まない", () => {
-    // `is cast(null as timestamptz)` は Postgres の構文から外れる。
+  it("does not wrap IS NULL", () => {
+    // `is cast(null as timestamptz)` is not valid Postgres syntax.
     const { sql: text } = k
       .selectFrom("person")
       .select("id")
@@ -179,9 +179,9 @@ describe("キャストが付かない", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("SQL 文へ直接書き出される値は包まない", () => {
-    // immediate な値は文字列として SQL に埋まる。キャストが要るのは、型を
-    // 伴わずに束縛されるパラメータだけ。
+  it("does not wrap values written directly into the SQL", () => {
+    // Immediate values are embedded in the SQL as strings. Only parameters bound
+    // without a type need a cast.
     const { sql: text, parameters } = k
       .selectFrom("person")
       .select("id")
@@ -192,7 +192,7 @@ describe("キャストが付かない", () => {
     expect(parameters).toEqual([]);
   });
 
-  it("列どうしの比較は包まない", () => {
+  it("does not wrap column-to-column comparisons", () => {
     const { sql: text } = k
       .selectFrom("person")
       .innerJoin("pet", "pet.owner_id", "person.id")
@@ -202,7 +202,7 @@ describe("キャストが付かない", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("パラメータの個数と順序は変わらない", () => {
+  it("keeps the number and order of parameters", () => {
     const compiled = k
       .insertInto("pet")
       .values({ owner_id: ID, name: "Pochi", adopted_at: "2026-10-15T09:00:00Z" })
@@ -211,8 +211,8 @@ describe("キャストが付かない", () => {
   });
 });
 
-describe("列の特定", () => {
-  it("エイリアスを実テーブルへたどる", () => {
+describe("column resolution", () => {
+  it("follows an alias to the real table", () => {
     const { sql: text } = k
       .selectFrom("person as p")
       .select("p.id")
@@ -221,7 +221,7 @@ describe("列の特定", () => {
     expect(text).toContain('"p"."id" = cast($1 as uuid)');
   });
 
-  it("JOIN したテーブルの、キャストの要らない列", () => {
+  it("a column of a joined table that needs no cast", () => {
     const { sql: text } = k
       .selectFrom("person")
       .innerJoin("pet", "pet.owner_id", "person.id")
@@ -232,7 +232,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("2 つのテーブルにあり、キャスト先が割れる列は例外", () => {
+  it("throws for a column in two tables with differing cast targets", () => {
     const build = () =>
       k
         .selectFrom("person")
@@ -254,7 +254,7 @@ describe("列の特定", () => {
     }
   });
 
-  it("候補が 1 つなら、JOIN していても付く", () => {
+  it("adds a cast with a JOIN if there is only one candidate", () => {
     const { sql: text } = k
       .selectFrom("person")
       .innerJoin("pet", "pet.owner_id", "person.id")
@@ -264,7 +264,7 @@ describe("列の特定", () => {
     expect(text).toContain('"owner_id" = cast($1 as uuid)');
   });
 
-  it("相関サブクエリの中の列は、内側のテーブルで決める", () => {
+  it("resolves columns in a correlated subquery against the inner table", () => {
     const { sql: text } = k
       .selectFrom("person")
       .select("person.name")
@@ -282,7 +282,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("相関サブクエリの中から、外側のテーブルの列を修飾して比べる", () => {
+  it("compares a qualified outer table column from inside a correlated subquery", () => {
     const { sql: text } = k
       .selectFrom("person")
       .select("person.name")
@@ -293,8 +293,8 @@ describe("列の特定", () => {
     expect(text).toContain('"person"."born_on" = cast($1 as date)');
   });
 
-  it("LATERAL でない派生テーブルからは、同じ FROM に並ぶテーブルは見えない", () => {
-    // code は box（timestamptz）ではなく、外側の toy（date）のもの。
+  it("a non-LATERAL derived table cannot see tables in the same FROM", () => {
+    // code belongs to the outer toy (date), not box (timestamptz).
     const { sql: text } = k
       .selectFrom("toy")
       .select("toy.code")
@@ -316,7 +316,7 @@ describe("列の特定", () => {
     expect(text).toContain('where "code" = cast($1 as date)');
   });
 
-  it("LATERAL でない JOIN の派生テーブルからも、左のテーブルは見えない", () => {
+  it("a non-LATERAL JOIN derived table cannot see the table to its left either", () => {
     const { sql: text } = k
       .selectFrom("toy")
       .select("toy.code")
@@ -340,7 +340,7 @@ describe("列の特定", () => {
     expect(text).toContain('where "code" = cast($1 as date)');
   });
 
-  it("LATERAL JOIN の派生テーブルからは、左のテーブルが見える", () => {
+  it("a LATERAL JOIN derived table can see the table to its left", () => {
     const { sql: text } = k
       .selectFrom("toy")
       .select("toy.code")
@@ -364,8 +364,8 @@ describe("列の特定", () => {
     expect(text).toContain('where "code" = cast($1 as timestamptz)');
   });
 
-  it("UNION の 2 つ目の枝からは、1 つ目の枝のテーブルは見えない", () => {
-    // 2 つ目の枝の id は、1 つ目の pet.id（null）ではなく、外側の person.id（uuid）のもの。
+  it("the second UNION branch cannot see the first branch's tables", () => {
+    // The id in the second branch belongs to the outer person.id (uuid), not the first branch's pet.id (null).
     const { sql: text } = k
       .selectFrom("person")
       .select("person.name")
@@ -388,7 +388,7 @@ describe("列の特定", () => {
     expect(text).toContain('where "id" = cast($2 as uuid)');
   });
 
-  it("INSERT ... SELECT の中からは、挿入先のテーブルは見えない", () => {
+  it("the target table is not visible from inside INSERT ... SELECT", () => {
     const { sql: text } = k
       .insertInto("pet")
       .columns(["name"])
@@ -402,7 +402,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("CTE の列には触れない", () => {
+  it("leaves CTE columns untouched", () => {
     const { sql: text } = k
       .with("c", (db) => db.selectFrom("person").select("id"))
       .selectFrom("c")
@@ -413,7 +413,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("CTE の名前は、同じ名前のテーブルを覆い隠す", () => {
+  it("a CTE name shadows a table of the same name", () => {
     const { sql: text } = k
       .with("person", (db) => db.selectFrom("pet").select("pet.id"))
       .selectFrom("person")
@@ -424,7 +424,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("CTE の中のクエリは、そのテーブルで決める", () => {
+  it("resolves a query inside a CTE against its own tables", () => {
     const { sql: text } = k
       .with("c", (db) => db.selectFrom("person").select("id").where("id", "=", ID))
       .selectFrom("c")
@@ -433,7 +433,7 @@ describe("列の特定", () => {
     expect(text).toContain('"id" = cast($1 as uuid)');
   });
 
-  it("再帰でない CTE の中からは、同じ名前のテーブルが見える", () => {
+  it("a non-recursive CTE sees the table of the same name", () => {
     const { sql: text } = k
       .with("person", (db) => db.selectFrom("person").select("id").where("id", "=", ID))
       .selectFrom("person")
@@ -444,7 +444,7 @@ describe("列の特定", () => {
     expect(text).toContain('"person"."id" = $2');
   });
 
-  it("再帰する CTE の中からは、自分の名前は CTE を指す", () => {
+  it("inside a recursive CTE, its own name refers to the CTE", () => {
     const { sql: text } = k
       .withRecursive("person", (db) =>
         db.selectFrom("person").select("person.id").where("person.id", "=", ID),
@@ -455,7 +455,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("派生テーブルの列には触れない", () => {
+  it("leaves derived table columns untouched", () => {
     const { sql: text } = k
       .selectFrom((db) => db.selectFrom("person").select("person.id").as("person"))
       .select("person.id")
@@ -465,14 +465,14 @@ describe("列の特定", () => {
     expect(text).not.toContain("= cast(");
   });
 
-  it("表にないテーブル", () => {
+  it("table not in the map", () => {
     const { sql: text } = k.selectFrom("unknown_table").select("id").where("id", "=", ID).compile();
     expect(text).toContain('where "id" = $1');
     expect(text).not.toContain("cast(");
   });
 
-  it("表にないテーブルの中のサブクエリから、外側の列へは広がらない", () => {
-    // 内側の id は unknown_table のものかもしれないので、外側の person.id とみなさない。
+  it("a subquery inside a table not in the map does not resolve to outer columns", () => {
+    // The inner id may belong to unknown_table, so it is not treated as the outer person.id.
     const { sql: text } = k
       .selectFrom("person")
       .select("person.name")
@@ -483,7 +483,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("スキーマで修飾した参照", () => {
+  it("schema-qualified reference", () => {
     const { sql: text } = k
       .selectFrom("public.person")
       .select("public.person.id")
@@ -492,7 +492,7 @@ describe("列の特定", () => {
     expect(text).toContain('"public"."person"."id" = cast($1 as uuid)');
   });
 
-  it("表と違うスキーマで修飾したテーブルには触れない", () => {
+  it("leaves tables qualified with a different schema untouched", () => {
     const { sql: text } = k
       .selectFrom("other_schema.person")
       .select("other_schema.person.id")
@@ -502,9 +502,9 @@ describe("列の特定", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("表と違うスキーマのテーブルは、修飾しない列の候補にもならない", () => {
-    // person.id（uuid）と pet.id（null）で割れるはずのところ、other_schema.person は
-    // 表の person とは別物なので候補にならず、例外も投げない。
+  it("a table in a different schema is not a candidate for unqualified columns", () => {
+    // person.id (uuid) and pet.id (null) would conflict, but other_schema.person differs
+    // from the person in the map, so it is not a candidate and nothing is thrown.
     const { sql: text } = k
       .selectFrom("other_schema.person")
       .innerJoin("pet", "pet.owner_id", "other_schema.person.id")
@@ -515,7 +515,7 @@ describe("列の特定", () => {
     expect(text).not.toContain("= cast(");
   });
 
-  it("schema を指定すると、そのスキーマで修飾したテーブルだけを表で引く", () => {
+  it("with schema set, only tables qualified with that schema are looked up", () => {
     const app = new Kysely<DB>({
       dialect: dialect(),
       plugins: [createCastPlugin(types, { schema: "app" })],
@@ -536,7 +536,7 @@ describe("列の特定", () => {
     expect(unqualified.sql).toContain('"id" = cast($1 as uuid)');
   });
 
-  it("空の IN と、要素が 1 つの IN", () => {
+  it("empty IN and single-element IN", () => {
     const empty = k.selectFrom("person").select("id").where("id", "in", []).compile();
     expect(empty.parameters).toHaveLength(0);
     const one = k.selectFrom("person").select("id").where("id", "in", [ID]).compile();
@@ -544,7 +544,7 @@ describe("列の特定", () => {
     expect(one.sql).toContain('"id" in (cast($1 as uuid))');
   });
 
-  it("typeHint 付きの値は、包むだけで同じオブジェクトのまま", () => {
+  it("a value with typeHint is wrapped but stays the same object", () => {
     const value = { typeHint: "UUID", value: { stringValue: ID } };
     const { sql: text, parameters } = k
       .selectFrom("person")
@@ -555,7 +555,7 @@ describe("列の特定", () => {
     expect(parameters[0]).toBe(value);
   });
 
-  it("大文字を含む識別子は、そのままの名前で引く", () => {
+  it("identifiers with uppercase letters are looked up as is", () => {
     const { sql: text } = k
       .selectFrom("Orders")
       .select("userId")
@@ -566,7 +566,7 @@ describe("列の特定", () => {
     expect(lower.sql).not.toContain("cast(");
   });
 
-  it("enum 列", () => {
+  it("enum column", () => {
     const { sql: text } = k.updateTable("person").set({ mood: "happy" }).compile();
     expect(text).toContain('set "mood" = cast($1 as public.mood)');
   });
@@ -581,8 +581,8 @@ describe("列の特定", () => {
     expect(text).toContain('set "owner_id" = cast($1 as uuid)');
   });
 
-  it("UPDATE ... FROM の SET の列は、対象のテーブルで決める", () => {
-    // pet.id はキャストが要らない。FROM の person.id と割れるが、SET の列は対象のものに決まる。
+  it("resolves SET columns in UPDATE ... FROM against the target table", () => {
+    // pet.id needs no cast. It conflicts with person.id in FROM, but SET columns resolve to the target.
     const { sql: text } = k
       .updateTable("pet")
       .from("person")
@@ -612,14 +612,14 @@ describe("列の特定", () => {
     expect(text).toContain('set "born_on" = cast($3 as date)');
   });
 
-  it("constructor や __proto__ という名前の列やテーブルを、継承したプロパティとみなさない", () => {
+  it("does not treat columns or tables named constructor or __proto__ as inherited properties", () => {
     const { sql: text } = k
       .selectFrom("person")
       .select("id")
       .where("constructor" as never, "=", ID as never)
       .compile();
     expect(text).not.toContain("cast(");
-    // Object.prototype は constructor を自分のプロパティに持つ。
+    // Object.prototype has constructor as an own property.
     const other = k
       .selectFrom("__proto__" as never)
       .where("constructor" as never, "=", ID as never)
@@ -629,10 +629,10 @@ describe("列の特定", () => {
   });
 });
 
-describe("扱わない書き方は、Plugin なしと同じ SQL になる", () => {
+describe("unhandled forms produce the same SQL as without the Plugin", () => {
   const cases: Array<[string, (db: Kysely<DB>) => { sql: string }]> = [
     [
-      "左右が逆の比較",
+      "reversed comparison",
       (db) =>
         db
           .selectFrom("person")
@@ -659,7 +659,7 @@ describe("扱わない書き方は、Plugin なしと同じ SQL になる", () =
           .compile(),
     ],
     [
-      "jsonb の ? 演算子",
+      "jsonb ? operator",
       (db) => db.selectFrom("person").select("id").where("profile", "?", "key").compile(),
     ],
     ["LIKE", (db) => db.selectFrom("person").select("id").where("id", "like", "0000%").compile()],
@@ -683,7 +683,7 @@ describe("扱わない書き方は、Plugin なしと同じ SQL になる", () =
           .compile(),
     ],
     [
-      "== 演算子（PostgreSQL にない）",
+      "== operator (not in PostgreSQL)",
       (db) => db.selectFrom("person").select("id").where("id", "==", ID).compile(),
     ],
     [
@@ -704,8 +704,8 @@ describe("扱わない書き方は、Plugin なしと同じ SQL になる", () =
   }
 });
 
-describe("FROM と JOIN の並びで見えるもの", () => {
-  // status は person と pet ではキャストが要らず、toy では enum。
+describe("visibility across FROM and JOIN items", () => {
+  // status needs no cast in person and pet, and is an enum in toy.
   const orderTypes: ColumnTypes = {
     person: { id: "uuid", status: null },
     pet: { id: null, owner_id: "uuid", status: null },
@@ -727,8 +727,8 @@ describe("FROM と JOIN の並びで見えるもの", () => {
   };
   const o = new Kysely<OrderDB>({ dialect: dialect(), plugins: [createCastPlugin(orderTypes)] });
 
-  it("ON からは、後で JOIN するテーブルは見えない", () => {
-    // PostgreSQL は 1 つ目の ON の status を pet のものに決める。toy はまだ見えない。
+  it("ON cannot see tables joined later", () => {
+    // PostgreSQL resolves status in the first ON to pet. toy is not visible yet.
     const { sql: text } = o
       .selectFrom("person")
       .innerJoin("pet", (join) =>
@@ -741,7 +741,7 @@ describe("FROM と JOIN の並びで見えるもの", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("LATERAL の派生テーブルからは、後で JOIN するテーブルは見えない", () => {
+  it("a LATERAL derived table cannot see tables joined later", () => {
     const { sql: text } = o
       .selectFrom("pet")
       .innerJoinLateral(
@@ -760,8 +760,8 @@ describe("FROM と JOIN の並びで見えるもの", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("FROM の後の JOIN の ON からは、FROM のそれより前のものは見えない", () => {
-    // from shelf, pet join box on code = $1 は shelf, (pet join box) と読まれ、code は box のもの。
+  it("ON of a JOIN after FROM cannot see earlier FROM items", () => {
+    // from shelf, pet join box on code = $1 parses as shelf, (pet join box), so code belongs to box.
     const { sql: text } = o
       .selectFrom(["shelf", "pet"])
       .innerJoin("box", (join) => join.on("code", "=", "2026-10-15T00:00:00Z"))
@@ -770,8 +770,8 @@ describe("FROM と JOIN の並びで見えるもの", () => {
     expect(text).toContain('on "code" = cast($1 as timestamptz)');
   });
 
-  it("FROM の関数の引数からは、左に並ぶものが見える", () => {
-    // 関数は暗に LATERAL。p は外側の person（uuid）ではなく、内側の pet（キャストなし）。
+  it("function arguments in FROM can see items to the left", () => {
+    // Functions are implicitly LATERAL. p is the inner pet (no cast), not the outer person (uuid).
     const { sql: text } = o
       .selectFrom("person as p")
       .select("p.id")
@@ -781,8 +781,8 @@ describe("FROM と JOIN の並びで見えるもの", () => {
     expect(text).not.toContain("cast(");
   });
 
-  it("FROM と JOIN の生の SQL の中には、キャストを付けない", () => {
-    // 生の SQL の派生テーブルからは、左に並ぶ p（person、uuid）は見えない。中は読まずに触れない。
+  it("does not add casts inside raw SQL in FROM and JOIN", () => {
+    // A raw SQL derived table cannot see p (person, uuid) to its left. Its contents are not read or touched.
     const eb = expressionBuilder<OrderDB, "person">();
     const raw = () => sql`(select 1 as x where ${eb("p.id" as never, "=", 1 as never)})`;
     const { sql: fromText } = o
@@ -800,7 +800,7 @@ describe("FROM と JOIN の並びで見えるもの", () => {
     expect(joinText).not.toContain("cast(");
   });
 
-  it("JOIN の関数の引数からも、左に並ぶものが見える", () => {
+  it("function arguments in JOIN can also see items to the left", () => {
     const { sql: text } = o
       .selectFrom("person as p")
       .select("p.id")
@@ -818,7 +818,7 @@ describe("FROM と JOIN の並びで見えるもの", () => {
   });
 });
 
-describe("同じ名前の CTE があっても、UPDATE、INSERT、DELETE の対象はテーブル", () => {
+describe("UPDATE, INSERT, and DELETE targets are tables even if a CTE has the same name", () => {
   it("UPDATE", () => {
     const { sql: text } = k
       .with("person", (db) => db.selectFrom("pet").select("pet.id"))

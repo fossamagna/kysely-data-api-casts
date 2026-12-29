@@ -1,14 +1,14 @@
 import type { ColumnTypes } from "./column-types.js";
 
 /**
- * FROM などに並ぶものの正体。
+ * What an item in FROM (and similar clauses) refers to.
  *
- * `table` は表を引けるテーブル（表にないこともある）。`opaque` は CTE、派生テーブル、
- * 生の SQL など、列が分からないもの。
+ * `table` is a table that can be looked up in the map (it may be absent from it). `opaque` is
+ * something whose columns are unknown, such as a CTE, a derived table, or raw SQL.
  */
 export type Source = { kind: "table"; name: string } | { kind: "opaque" };
 
-/** 表に `table` があれば、その列の表を返す。継承したプロパティは見ない。 */
+/** Return the column map of `table` if it is in the map. Inherited properties are ignored. */
 export function columnsOf(
   types: ColumnTypes,
   table: string,
@@ -16,7 +16,7 @@ export function columnsOf(
   return Object.hasOwn(types, table) ? types[table] : undefined;
 }
 
-/** 表から列のキャスト先を引く。表にない列は undefined、キャストの要らない列は null。 */
+/** Look up a column's cast target in the map. undefined if not in the map, null if no cast is needed. */
 export function lookupColumn(
   types: ColumnTypes,
   table: string,
@@ -30,8 +30,8 @@ export function lookupColumn(
 type Entry = { alias: string | undefined; source: Source };
 
 /**
- * 1 つのクエリ（SELECT、UPDATE、DELETE、INSERT）が見ている FROM の並び。
- * サブクエリは、外側のクエリのスコープを親に持つ。
+ * The FROM items visible to one query (SELECT, UPDATE, DELETE, INSERT).
+ * A subquery has the outer query's scope as its parent.
  */
 export class Scope {
   readonly #parent: Scope | undefined;
@@ -42,22 +42,22 @@ export class Scope {
     this.#parent = parent;
   }
 
-  /** FROM などに並ぶものを足す。エイリアスのない生の SQL などは alias を undefined にする。 */
+  /** Add a FROM item. alias is undefined for things without an alias, such as raw SQL. */
   add(alias: string | undefined, source: Source): void {
     this.#entries.push({ alias, source });
   }
 
-  /** このクエリの WITH で定義した CTE の名前を足す。 */
+  /** Add the name of a CTE defined in this query's WITH. */
   addCte(name: string): void {
     this.#ctes.add(name);
   }
 
-  /** スキーマで修飾していないテーブル名が、このスコープか外側の CTE を指すか。 */
+  /** Whether an unqualified table name refers to a CTE in this scope or an outer one. */
   isCte(name: string): boolean {
     return this.#ctes.has(name) || (this.#parent?.isCte(name) ?? false);
   }
 
-  /** 修飾された参照（`p.id` の `p`）を、内側のスコープから外へ向かって探す。 */
+  /** Resolve a qualified reference (the `p` in `p.id`), searching from the innermost scope outward. */
   resolveQualified(alias: string): Source | undefined {
     for (const entry of this.#entries) {
       if (entry.alias === alias) return entry.source;
@@ -66,13 +66,14 @@ export class Scope {
   }
 
   /**
-   * 修飾されていない列を、PostgreSQL と同じく、その列を持つテーブルがある最も内側の
-   * スコープで決める。
+   * Resolve an unqualified column, like PostgreSQL does, in the innermost scope that has a table
+   * with that column.
    *
-   * - 候補が 2 つ以上あり、キャスト先が割れていれば `ambiguous` に候補を並べる。割れていなければ
-   *   最初の 1 つ。
-   * - このスコープに候補がなく、列の分からないもの（CTE、派生テーブル、表にないテーブル）が
-   *   あれば、列はそちらのものかもしれないので、外へは探さずに undefined を返す。
+   * - If there are two or more candidates with differing cast targets, list them in `ambiguous`.
+   *   Otherwise, use the first one.
+   * - If this scope has no candidate but contains something with unknown columns (a CTE, a derived
+   *   table, or a table not in the map), the column may belong to it, so return undefined without
+   *   searching outward.
    */
   resolveUnqualified(
     column: string,

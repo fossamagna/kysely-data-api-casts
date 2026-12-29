@@ -84,7 +84,7 @@ describe("readColumnTypes", () => {
     expect(types.person!["__proto__"]).toBe("uuid");
     expect(types.person!["constructor"]).toBe("date");
     expect(types.person!["toString"]).toBeNull();
-    // Object.prototype を汚さない。
+    // Does not pollute Object.prototype.
     expect(Object.hasOwn(Object.prototype, "id")).toBe(false);
     expect(({} as Record<string, unknown>)["id"]).toBeUndefined();
   });
@@ -140,9 +140,9 @@ describe("renderColumnTypes", () => {
       ),
     ).toBe(true);
     expect(out).toContain('import type { ColumnTypes } from "kysely-data-api-casts";');
-    // 整形ツールに書き換えられると --check が落ちるので、除外するよう冒頭で案内する。
+    // --check fails if a formatter rewrites the file, so the header asks formatters to exclude it.
     expect(out.split("\n")[1]).toMatch(/^\/\/ .*formatter/i);
-    // 引用符はダブルクオートだけ。
+    // Only double quotes.
     expect(out).not.toContain("'");
     expect(out).toContain("export const COLUMN_TYPES = {");
     expect(out).toContain("} satisfies ColumnTypes;");
@@ -154,12 +154,12 @@ describe("renderColumnTypes", () => {
   });
 
   it("evaluates to own properties even for __proto__ and constructor", async () => {
-    // JSON.parse は __proto__ を自分のプロパティとして作る（readColumnTypes の結果と同じ形）。
+    // JSON.parse creates __proto__ as an own property (the same shape as readColumnTypes' result).
     const input = JSON.parse(
       '{"__proto__":{"id":"uuid"},"constructor":{"id":"uuid"},"person":{"__proto__":"uuid","constructor":"date"}}',
     ) as Record<string, Record<string, string>>;
     expect(Object.hasOwn(input, "__proto__")).toBe(true);
-    // 型の注記だけを外して JavaScript のモジュールにし、実際に読み込む。
+    // Strip only the type annotations to get a JavaScript module, and actually import it.
     const js = renderColumnTypes(input)
       .split("\n")
       .filter((line) => !line.startsWith("import type "))
