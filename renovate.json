@@ -1,6 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
+  "minimumReleaseAge": "1 day",
   "packageRules": [
     {
       "description": "Keep the CI test matrix on the Node versions we support (22 is the engines floor)",
