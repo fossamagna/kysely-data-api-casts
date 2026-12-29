@@ -8,7 +8,7 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      // 実際の Aurora に流すので、結果をキャッシュしない。E2E_* と AWS_* をそのまま渡す。
+      // Runs against a real Aurora, so results are not cached. E2E_* and AWS_* are passed through as is.
       e2e: {
         command: "vp test",
         cache: false,

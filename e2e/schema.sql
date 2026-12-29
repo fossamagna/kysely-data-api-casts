@@ -1,4 +1,4 @@
--- e2e のスキーマ。Data API の ExecuteStatement で、";" で終わる文を 1 つずつ流す。
+-- Schema for e2e. Each statement ending with ";" is run one at a time via the Data API's ExecuteStatement.
 DROP TABLE IF EXISTS tags;
 DROP TABLE IF EXISTS items;
 DROP TYPE IF EXISTS mood;

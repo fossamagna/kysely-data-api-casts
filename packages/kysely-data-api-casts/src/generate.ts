@@ -23,7 +23,7 @@ ORDER BY c.table_name, c.ordinal_position
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 一時停止からの復帰中だけ、待ってやり直す。 */
+/** Wait and retry only while the cluster is resuming from auto-pause. */
 async function executeWithRetry(
   client: RDSDataClient,
   command: ExecuteStatementCommand,
@@ -42,7 +42,7 @@ async function executeWithRetry(
   }
 }
 
-/** Data API 経由で、スキーマの全テーブルの全列のキャスト先を読む。 */
+/** Read the cast targets of every column of every table in the schema via the Data API. */
 export async function readColumnTypes(
   client: RDSDataClient,
   target: DataApiTarget,
@@ -57,8 +57,8 @@ export async function readColumnTypes(
   });
   const response = await executeWithRetry(client, command, options.sleep ?? defaultSleep);
   const excluded = new Set(options.exclude);
-  // テーブルや列が `__proto__` や `constructor` という名前でも、継承したプロパティと
-  // 取り違えないよう、プロトタイプのないオブジェクトに入れる。
+  // Store in prototype-less objects so that tables or columns named `__proto__` or
+  // `constructor` are not confused with inherited properties.
   const result: Record<string, Record<string, string | null>> = Object.create(null);
   for (const record of response.records ?? []) {
     const table = record[0]?.stringValue;
@@ -77,12 +77,12 @@ export async function readColumnTypes(
   return result;
 }
 
-// ロケールに頼らず、コードポイントの順に並べる
+// Sort by code point, independent of locale
 const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * オブジェクトリテラルのキー。`"__proto__": ...` はプロトタイプを差し替えてしまうので、
- * 計算されたキー（`["__proto__"]: ...`）にして自分のプロパティにする。
+ * Key for an object literal. `"__proto__": ...` would replace the prototype, so use a computed
+ * key (`["__proto__"]: ...`) to make it an own property.
  */
 function renderKey(key: string): string {
   const quoted = JSON.stringify(key);
@@ -90,10 +90,10 @@ function renderKey(key: string): string {
 }
 
 /**
- * 生成する TypeScript のファイルの中身。同じ入力からは同じ文字列になる。
+ * Contents of the generated TypeScript file. The same input always yields the same string.
  *
- * `--check` はバイト単位で比べるので、引用符はダブルクオートに揃え、整形ツールから
- * 除外するよう冒頭に書く。
+ * `--check` compares byte for byte, so quotes are always double quotes, and a header asks
+ * formatters to exclude the file.
  */
 export function renderColumnTypes(types: ColumnTypes): string {
   const lines: string[] = [

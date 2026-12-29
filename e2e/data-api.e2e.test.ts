@@ -1,7 +1,7 @@
-// 実際の Aurora PostgreSQL（Data API）に、2 つの Dialect で、Plugin あり・なしのクエリを流す。
-// 前もって `bash e2e/cluster.sh up` と `eval "$(bash e2e/cluster.sh env)"` が要る。
-//   Plugin あり：すべて成功すること（expect する）。
-//   Plugin なし：成功・失敗を記録するだけ。結果の表を最後に出力し、e2e/.generated/results.md に書く。
+// Run queries with and without the Plugin against a real Aurora PostgreSQL (Data API), using two Dialects.
+// Requires `bash e2e/cluster.sh up` and `eval "$(bash e2e/cluster.sh env)"` beforehand.
+//   With the Plugin: everything must succeed (asserted with expect).
+//   Without the Plugin: success/failure is only recorded. A results table is printed at the end and written to e2e/.generated/results.md.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { DatabaseDialect } from "@aws-cdk-blocks/bb-database/kysely";
 import { ExecuteStatementCommand, RDSData, RDSDataClient } from "@aws-sdk/client-rds-data";
@@ -24,15 +24,15 @@ const GENERATED_DIR = new URL("./.generated/", import.meta.url);
 const COLUMN_TYPES_FILE = new URL("column-types.ts", GENERATED_DIR);
 const RESULTS_FILE = new URL("results.md", GENERATED_DIR);
 
-// 列名や表名は実行時に選ぶので、表の型はゆるく持つ
+// Column and table names are chosen at runtime, so the table type is kept loose
 type Tables = Record<string, Record<string, unknown>>;
 
 type Case = {
-  /** 結果の表の行の名前 */
+  /** Row name in the results table */
   name: string;
   column: string;
   value: unknown;
-  /** json には = の演算子がないので、where と in は流さない */
+  /** json has no = operator, so where and in are not run */
   comparable: boolean;
 };
 
@@ -98,12 +98,12 @@ async function executeWithResume(client: RDSDataClient, sql: string) {
   }
 }
 
-// cdk-blocks は Database の id をアプリで 1 つに限るので、Plugin あり・なしの Dialect で 1 つを共有する
+// cdk-blocks allows only one Database id per app, so the Dialects with and without the Plugin share one
 let blocksDatabase: Database | undefined;
 
 function createDialect(name: DialectName): Dialect {
   if (name === "cdk-blocks") {
-    // ローカルモード（aws-runtime の条件なし）では、手元の認証情報でこのクラスタの Data API を呼ぶ
+    // In local mode (without the aws-runtime condition), this cluster's Data API is called with local credentials
     blocksDatabase ??= new Database(new Scope("e2e"), "db", {
       cluster: DatabaseCluster.fromExisting({ dataApi: { clusterArn, secretArn, database } }),
     });
@@ -115,7 +115,7 @@ function createDialect(name: DialectName): Dialect {
   });
 }
 
-/** Dialect ごと、Plugin あり・なしごとに、ぶつからない id の範囲を割り当てる。 */
+/** Assign a non-overlapping id range per Dialect and per with/without Plugin. */
 function idBase(dialect: DialectName, plugin: boolean, caseIndex: number): number {
   return DIALECTS.indexOf(dialect) * 10000 + (plugin ? 5000 : 0) + caseIndex * 10 + 10;
 }
@@ -185,13 +185,13 @@ describe.each(DIALECTS)("%s", (dialectName) => {
   describe.each([true, false])("plugin: %s", (plugin) => {
     const db = () => (plugin ? withPlugin : withoutPlugin);
 
-    /** Plugin ありなら成功を expect する。なしなら結果を記録するだけ。 */
+    /** With the Plugin, expect success. Without it, only record the result. */
     async function attempt(caseName: string, op: Operation, run: () => Promise<unknown>) {
       try {
         await run();
         results.push({ dialect: dialectName, plugin, caseName, op });
       } catch (error) {
-        // cdk-blocks は PostgreSQL のエラーを cause に入れる
+        // cdk-blocks puts the PostgreSQL error in cause
         const cause = (error as Error).cause;
         const message = (cause instanceof Error ? cause : (error as Error)).message.split("\n")[0]!;
         results.push({ dialect: dialectName, plugin, caseName, op, error: message });
@@ -205,7 +205,7 @@ describe.each(DIALECTS)("%s", (dialectName) => {
       const seedId = idBase(dialectName, plugin, caseIndex);
 
       beforeAll(async () => {
-        // 比べる相手の行。Plugin ありの Kysely で入れる。
+        // The row to compare against. Inserted with the Kysely that has the Plugin.
         await withPlugin
           .insertInto("items")
           .values({ id: seedId, [c.column]: c.value })
@@ -260,7 +260,7 @@ describe.each(DIALECTS)("%s", (dialectName) => {
       });
 
       it("on conflict do update", async () => {
-        // VALUES には型のある値を入れず、DO UPDATE SET だけを試す
+        // Do not put typed values in VALUES; only test DO UPDATE SET
         await attempt(c.name, "on conflict do update", () =>
           db()
             .insertInto("items")
@@ -325,7 +325,7 @@ describe.each(DIALECTS)("%s", (dialectName) => {
 function renderResults(): string {
   const lines: string[] = [];
   for (const plugin of [false, true]) {
-    lines.push(`### Plugin ${plugin ? "あり" : "なし"}`, "");
+    lines.push(`### Plugin ${plugin ? "enabled" : "disabled"}`, "");
     for (const dialect of DIALECTS) {
       const rows = results.filter((r) => r.dialect === dialect && r.plugin === plugin);
       const ops = [...OPERATIONS, "join", "correlated subquery"].filter((op) =>
@@ -335,7 +335,7 @@ function renderResults(): string {
       lines.push(
         `#### ${dialect}`,
         "",
-        `| 型 | ${ops.join(" | ")} |`,
+        `| Type | ${ops.join(" | ")} |`,
         `|---|${ops.map(() => "---|").join("")}`,
       );
       for (const name of names) {
@@ -348,7 +348,7 @@ function renderResults(): string {
       lines.push("");
       const failures = rows.filter((r) => r.error !== undefined);
       if (failures.length > 0) {
-        lines.push("失敗したときのエラー：", "");
+        lines.push("Errors on failure:", "");
         for (const f of failures) {
           lines.push(`- ${f.caseName} / ${f.op}: ${f.error}`);
         }
