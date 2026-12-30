@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { RDSDataClient } from "@aws-sdk/client-rds-data";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { main } from "../src/cli-main.js";
 import { renderColumnTypes } from "../src/generate.js";
@@ -113,6 +114,27 @@ describe("cli main", () => {
       schema: "public",
       exclude: [],
     });
+  });
+
+  it("--profile also takes the region from that profile", async () => {
+    const t = setup();
+    const config = join(t.dir, "config");
+    writeFileSync(config, "[profile dev]\nregion = eu-west-3\n");
+    const credentials = join(t.dir, "credentials");
+    writeFileSync(credentials, "[dev]\naws_access_key_id = AKID\naws_secret_access_key = SECRET\n");
+    vi.stubEnv("AWS_CONFIG_FILE", config);
+    vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", credentials);
+    vi.stubEnv("AWS_REGION", undefined);
+    vi.stubEnv("AWS_DEFAULT_REGION", undefined);
+    vi.stubEnv("AWS_PROFILE", undefined);
+    try {
+      const { client: _client, ...deps } = t.deps;
+      expect(await main([...base, "--out", t.out, "--profile", "dev"], deps)).toBe(0);
+      const [client] = t.readColumnTypes.mock.calls[0] as unknown as [RDSDataClient];
+      expect(await client.config.region()).toBe("eu-west-3");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("prints AWS errors and returns 1", async () => {

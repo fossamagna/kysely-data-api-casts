@@ -183,9 +183,6 @@ settings:
 
 catalogs:
   default:
-    '@aws-sdk/credential-providers':
-      specifier: ^3.1197.0
-      version: 3.1197.0
     '@changesets/changelog-github':
       specifier: ^2.0.1
       version: 2.0.1
@@ -257,9 +254,6 @@ importers:
     dependencies:
       '@aws-sdk/client-rds-data':
         specifier: ^3
-        version: 3.1197.0
-      '@aws-sdk/credential-providers':
-        specifier: 'catalog:'
         version: 3.1197.0
     devDependencies:
       '@types/node':
