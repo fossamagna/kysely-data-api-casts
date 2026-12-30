@@ -455,6 +455,21 @@ describe("column resolution", () => {
     expect(text).not.toContain("cast(");
   });
 
+  it("in WITH RECURSIVE, a CTE sees a CTE defined after it", () => {
+    // PostgreSQL lets RECURSIVE CTEs refer to each other regardless of order, so `person`
+    // inside `a` is the later CTE, not the table.
+    const { sql: text } = k
+      .withRecursive("a", (db) =>
+        db.selectFrom("person").select("person.id").where("person.id", "=", ID),
+      )
+      .withRecursive("person", (db) => db.selectFrom("pet").select("pet.id"))
+      .selectFrom("a" as never)
+      .selectAll()
+      .compile();
+    expect(text).toContain('"person"."id" = $1');
+    expect(text).not.toContain("cast(");
+  });
+
   it("leaves derived table columns untouched", () => {
     const { sql: text } = k
       .selectFrom((db) => db.selectFrom("person").select("person.id").as("person"))

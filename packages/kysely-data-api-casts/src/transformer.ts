@@ -230,16 +230,20 @@ export class CastTransformer extends OperationNodeTransformer {
 
   /**
    * Transform CTE bodies while adding their names to the current query's scope.
-   * Inside a non-recursive CTE, its own name is not visible (it refers to the table of that name).
+   * Inside a non-recursive CTE, its own name and later CTEs are not visible (a name refers to the
+   * table of that name). With RECURSIVE, every CTE in the list is visible from every other one.
    */
   protected override transformWith(node: WithNode, queryId?: QueryId): WithNode {
     const scope = this.#frames.at(-1)?.cteScope;
     if (!scope) return super.transformWith(node, queryId);
+    const nameOf = (expression: WithNode["expressions"][number]) =>
+      expression.name.table.table.identifier.name;
+    if (node.recursive) {
+      for (const expression of node.expressions) scope.addCte(nameOf(expression));
+    }
     const expressions = node.expressions.map((expression) => {
-      const name = expression.name.table.table.identifier.name;
-      if (node.recursive) scope.addCte(name);
       const transformed = this.transformNode(expression, queryId);
-      scope.addCte(name);
+      scope.addCte(nameOf(expression));
       return transformed;
     });
     return { kind: "WithNode", expressions, recursive: node.recursive };
