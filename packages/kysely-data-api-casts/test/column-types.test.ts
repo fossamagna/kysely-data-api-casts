@@ -71,6 +71,18 @@ describe("castTargetFor", () => {
     ).toBe('"my schema"."we""ird"');
   });
 
+  it("double-quotes enum name parts that are PostgreSQL keywords", () => {
+    // `cast($1 as user.mood)` is a syntax error: a type name cannot start with a reserved keyword.
+    expect(
+      castTargetFor({
+        udtName: "order",
+        dataType: "USER-DEFINED",
+        isEnum: true,
+        udtSchema: "user",
+      }),
+    ).toBe('"user"."order"');
+  });
+
   it("does not treat inherited properties as mapped types", () => {
     expect(
       castTargetFor({

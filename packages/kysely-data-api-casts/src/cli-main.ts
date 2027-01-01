@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { RDSDataClient } from "@aws-sdk/client-rds-data";
-import { fromIni } from "@aws-sdk/credential-providers";
 import { readColumnTypes, renderColumnTypes } from "./generate.js";
 
 export type CliDeps = {
@@ -76,7 +75,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       deps.client ??
       new RDSDataClient({
         ...(values.region ? { region: values.region } : {}),
-        ...(values.profile ? { credentials: fromIni({ profile: values.profile }) } : {}),
+        // `profile` makes the SDK read both credentials and region from that profile.
+        ...(values.profile ? { profile: values.profile } : {}),
       });
     const read = deps.readColumnTypes ?? readColumnTypes;
     const text = renderColumnTypes(
